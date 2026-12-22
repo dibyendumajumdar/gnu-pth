@@ -100,6 +100,10 @@ static int set_mask(slot *s, uint32_t mask)
     e.data.u64 = token(s);
     e.events = mask;
     op = !mask ? EPOLL_CTL_DEL : s->mask ? EPOLL_CTL_MOD : EPOLL_CTL_ADD;
+#ifdef PTH_WIN_TEST
+    if (pth_test_fail(FAIL_CTL, pth_sched_id()))
+        return pth_error(FALSE, ENOMEM);
+#endif
     if (epoll_ctl(p->port, op, s->fd, &e) != 0)
         return FALSE;
     if (!s->mask)
@@ -108,6 +112,17 @@ static int set_mask(slot *s, uint32_t mask)
         --p->active;
     s->mask = mask;
     return TRUE;
+}
+
+/* Stop watching a socket whose registration can no longer be changed. */
+static void force_off(slot *s)
+{
+    struct epoll_event e = {0};
+    if (!s->mask)
+        return;
+    epoll_ctl(s->owner->port, EPOLL_CTL_DEL, s->fd, &e);
+    s->mask = 0;
+    --s->owner->active;
 }
 
 static void unlink_slot(slot **link)
@@ -218,8 +233,16 @@ static void refresh(slot *s)
     for (ev = s->waiters; ev; ev = ev->ev_args.FD.next)
         if (ev->ev_status == PTH_STATUS_PENDING)
             mask |= interests(ev);
-    if (!set_mask(s, mask))
-        abort(); /* the owner must deregister before native close */
+    if (set_mask(s, mask))
+        return;
+    /* wepoll ran out of memory, or the socket was closed natively while
+       registered. It cannot be watched any longer: fail its waiters
+       instead of leaving them parked. The event manager scans the
+       waiting queue again before it next blocks. */
+    for (ev = s->waiters; ev; ev = ev->ev_args.FD.next)
+        if (ev->ev_status == PTH_STATUS_PENDING)
+            ev->ev_status = PTH_STATUS_FAILED;
+    force_off(s);
 }
 
 intern void pth_wepoll_detach(pth_event_t ring)
@@ -273,10 +296,9 @@ int pth_socket_close(pth_socket_t fd)
             WSASetLastError(WSAEINPROGRESS);
             return pth_error(-1, EBUSY);
         }
-        if (!set_mask(s, 0)) {
-            ReleaseSRWLockExclusive(&registry_lock);
-            return -1;
-        }
+        /* Close even if the registration cannot be removed cleanly. */
+        if (!set_mask(s, 0))
+            force_off(s);
         while (s->waiters) {
             pth_event_t ev = s->waiters;
             s->waiters = ev->ev_args.FD.next;
@@ -396,9 +418,19 @@ intern void pth_wepoll_kill(pth_gsched_t *g)
 intern void pth_wepoll_notify(pth_gsched_t *g)
 {
     DWORD saved = GetLastError();
-    int rc = send(g->winpoll->writer, "!", 1, 0);
-    if (rc != 1 && !(rc == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK))
-        abort();
+    int error = 0;
+#ifdef PTH_WIN_TEST
+    if (pth_test_fail(FAIL_NOTIFY, g->id))
+        error = WSAENOBUFS;
+    else
+#endif
+    if (send(g->winpoll->writer, "!", 1, 0) != 1)
+        error = WSAGetLastError();
+    /* A full buffer means earlier bytes are outstanding. Without buffer
+       space the byte is lost, and the target's watchdog rechecks its inbox
+       within a second. Any other failure means the pair is broken. */
+    if (error && error != WSAEWOULDBLOCK && error != WSAENOBUFS)
+        pth_win_fatal("scheduler notification socket failed on send");
     SetLastError(saved);
 }
 
@@ -409,8 +441,10 @@ static void drain(win_poll *p)
     do {
         n = recv(p->reader, buf, sizeof(buf), 0);
     } while (n > 0);
-    if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK)
-        abort();
+    if (n == 0)
+        pth_win_fatal("scheduler notification socket was closed");
+    if (WSAGetLastError() != WSAEWOULDBLOCK && WSAGetLastError() != WSAENOBUFS)
+        pth_win_fatal("scheduler notification socket failed on receive");
 }
 
 static void dispatch(win_poll *p, uint64_t id, uint32_t events)
@@ -458,9 +492,23 @@ intern void pth_wepoll_wait(pth_gsched_t *g, int timeout)
         p->entered = NULL;
     }
 #endif
+#ifdef PTH_WIN_TEST
+    if (pth_test_fail(FAIL_WAIT, g->id)) {
+        n = -1;
+        errno = ENOMEM;
+    }
+    else
+#endif
     n = epoll_wait(p->port, events, 64, timeout);
-    if (n < 0)
-        abort();
+    if (n < 0) {
+        /* Resource exhaustion passes. Back off briefly and let the event
+           manager recompute its deadlines and try again. */
+        if (errno != ENOMEM)
+            pth_win_fatal("epoll_wait failed");
+        if (timeout)
+            Sleep(1);
+        return;
+    }
     if (!n && watchdog)
         ++p->fallback_waits;
     for (i = 0; i < n; ++i) {
@@ -493,6 +541,32 @@ int pth_test_fill_wake(int sid)
     return FALSE;
 }
 #endif
+
+/* Slots ever allocated by the calling scheduler. Closed sockets must
+   return theirs for reuse. */
+unsigned pth_test_slots(void)
+{
+    return pth_gsched_active->winpoll->count;
+}
+
+/* Give an idle managed socket a new identity, as if it had been closed
+   and the OS had handed the same SOCKET value to a new socket. */
+int pth_test_recycle(SOCKET fd)
+{
+    win_poll *p = pth_gsched_active->winpoll;
+    slot **link, *s;
+    AcquireSRWLockExclusive(&registry_lock);
+    link = lookup(fd);
+    s = *link;
+    if (s && s->owner == p && !s->waiters && !s->mask) {
+        unlink_slot(link);
+        s = claim(p, fd, 0);
+    }
+    else
+        s = NULL;
+    ReleaseSRWLockExclusive(&registry_lock);
+    return s != NULL;
+}
 
 /* Reproduce a late completion deterministically, independent of the OS
    handle allocator and completion ordering. */

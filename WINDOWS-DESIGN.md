@@ -484,7 +484,7 @@ the first release.
 | --- | --- | --- |
 | 7 | Correct disabled cancellation and registration error handling, with regression tests | Done |
 | 8 | Audit cross-scheduler wakeup lifetimes and cancellation races | Done |
-| 9 | Test socket scaling, resource exhaustion and endurance | Medium |
+| 9 | Test socket scaling, resource exhaustion and endurance | Done |
 | 10 | Measure contention, timer granularity and wake latency | Medium |
 | 11 | Verify compatibility, hosted CI and release documentation | Medium |
 
@@ -549,16 +549,86 @@ single-scheduler tests, 20/20 under AddressSanitizer, and
 `test_syncstress`, `test_sync`, `test_cancelblock_mp` and `test_join_mp`
 under ThreadSanitizer.
 
-Remaining limits, left for later phases:
+Remaining limits:
 
-- A wake message is allocated with `malloc`. If that fails the wakeup
-  is lost, as before, and the stale count for that thread no longer
-  balances. Phase 9 should make wake delivery free of allocation.
+- A wake message was allocated with `malloc`, so a failed allocation
+  lost the wakeup. Phase 9 removed the allocation.
 - Asynchronous cancellation runs the condition cleanup handler in the
   scheduler's context. If the mutex is contended there, the handler
   tries to park. This predates the port and is not addressed here.
 - A worker that has run dry does not drain messages posted after its
   exit. Messages and control blocks held for them are not reclaimed.
+
+### Phase 9: resource exhaustion, socket scale and endurance
+
+**Wakeups without allocation.** `pth_gsched_wake` no longer allocates
+and cannot fail. Each call adds a token to an atomic counter in the
+woken thread's control block. The first token links the control block
+itself into a second lock-free stack on its home scheduler. The drain
+takes all tokens of a thread at once and applies the stale count from
+Phase 8. Other inbox messages still allocate. Their senders report
+`EAGAIN`, except that a failed reap request leaks one dead control
+block. This is shared code and also removes one `malloc` and `free`
+from every wakeup on Unix.
+
+**Backend failures.** `pth_wepoll.c` and `pth_win32.c` no longer call
+a bare `abort()` outside test gates.
+
+| Failure | Behavior |
+| --- | --- |
+| Registration cannot be added | The wait fails with the poller's error, as before |
+| Interest mask cannot be changed or removed | Pending waiters on that socket fail with `EBADF` and the socket is no longer watched. This also covers a native close of a registered socket, which remains unsupported |
+| `pth_socket_close` cannot deregister | The registration is dropped by force and the socket is closed |
+| `epoll_wait` reports `ENOMEM` | Back off for 1 ms and let the event manager retry |
+| Notification send reports `WSAENOBUFS` | The byte is dropped. The target's one-second watchdog rechecks its inbox |
+| Notification socket closed or failed, other `epoll_wait` errors, fiber conversion and worker join failures | Broken invariant. `pth_win_fatal` prints the cause, `errno` and the Windows error, then aborts |
+
+The instrumented test library gained the injection points `FAIL_CTL`,
+`FAIL_NOTIFY` and `FAIL_WAIT`. `test_windows_wepoll` uses them to check
+each recoverable row.
+
+**Socket scale and reuse.** `test_windows_wepoll` gained three tests.
+
+- `test_sparse` creates 8,192 sockets and closes every other one, so
+  4,096 registered sockets have gaps between their handle values. All
+  wait in one ring. Eight scattered sockets receive a datagram and
+  exactly those report readiness.
+- `test_churn` runs 2,000 open and close cycles on every scheduler at
+  once. Each blocked receive ends by data, timeout, cancellation or
+  managed close in turn. The slot table must stop growing after the
+  first cycles.
+- `test_recycle` replaces the earlier reliance on the OS reusing a
+  handle value. A low-priority fiber is made ready by a datagram. Before
+  it runs, a test hook gives the socket value a new identity. The fiber
+  must fail with `WSAENOTSOCK` and leave the datagram unread. Removing
+  the identity comparison from `wait_socket` makes this test fail.
+
+**Endurance.** `test_windows_endurance [seconds]` is built with the
+tests and runs only on request. Each cycle initializes Pth, starts two
+to four schedulers, runs 64 fibers, 32 sockets ended in the four ways
+above and 16 threads contending on a mutex and condition variable with
+50 to 200 microsecond timeouts, then shuts everything down. It fails if
+the handle count exceeds its warmup value by more than 8 or if private
+bytes grow by more than 512 KiB over the second half of the run.
+
+```powershell
+cmake -S . -B build-win -DPTH_ENDURANCE_SECONDS=300
+cmake --build build-win --config Release
+ctest --test-dir build-win -C Release -R endurance --output-on-failure
+```
+
+A 180-second Release run on the machine described above completed
+2,283 cycles and 720,115 lock turns. Handles stayed at 56. Private
+bytes were 2,293,760 after warmup, 2,191,360 at half time and 2,285,568
+at the end, with samples between 2.0 and 2.4 MiB and no trend.
+
+Verified after the change: Windows 20/20 M:N and 8/8 single-scheduler
+tests in Debug and Release. WSL 20/20 epoll, 20/20 poll and 7/7
+single-scheduler tests, 20/20 under AddressSanitizer, and six
+synchronization tests three times each under ThreadSanitizer.
+
+Not covered: real memory exhaustion inside wepoll or Winsock, as
+opposed to injected failures, and sockets beyond a few thousand.
 
 ## References
 

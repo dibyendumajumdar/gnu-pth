@@ -48,6 +48,9 @@ struct pth_st {
     /* Both are touched by the home scheduler's OS thread only. */
     int            wq_stale;             /* wakeups still due for parks already left    */
     int            wq_zombie;            /* freed, but kept until those wakeups arrive  */
+    /* Wakeup delivery without allocation (see pth_gsched_wake). */
+    pth_atomic_t   wake_tokens;          /* wakeups posted and not yet drained          */
+    pth_t          wake_next;            /* linkage in the home scheduler's wake stack  */
 
     /* standard thread control block ingredients */
     int            prio;                 /* base priority of thread                     */
@@ -135,6 +138,8 @@ intern pth_t pth_tcb_alloc(unsigned int stacksize, void *stackaddr)
     t->wq_event   = NULL;
     t->wq_stale   = 0;
     t->wq_zombie  = FALSE;
+    pth_atomic_store(&t->wake_tokens, 0);
+    t->wake_next  = NULL;
     pth_spin_init(&t->join_lock);
     pth_waitq_init(&t->join_waitq);
     t->join_done  = FALSE;

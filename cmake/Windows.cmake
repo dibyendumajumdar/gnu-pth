@@ -145,6 +145,17 @@ if(PTH_BUILD_TESTS)
         set_tests_properties(${test} PROPERTIES TIMEOUT 30)
     endforeach()
     target_link_libraries(test_windows_fiber PRIVATE psapi)
+    # Built with the tests but run only on request, for example
+    # -DPTH_ENDURANCE_SECONDS=300.
+    set(PTH_ENDURANCE_SECONDS 0 CACHE STRING "Run the endurance test for this long (0 = skip)")
+    add_executable(test_windows_endurance test_windows_endurance.c)
+    target_link_libraries(test_windows_endurance PRIVATE pth psapi)
+    if(PTH_ENDURANCE_SECONDS GREATER 0)
+        add_test(NAME test_windows_endurance
+                 COMMAND test_windows_endurance ${PTH_ENDURANCE_SECONDS})
+        math(EXPR endurance_timeout "${PTH_ENDURANCE_SECONDS} + 120")
+        set_tests_properties(test_windows_endurance PROPERTIES TIMEOUT ${endurance_timeout})
+    endif()
 endif()
 
 include(CMakePackageConfigHelpers)

@@ -32,17 +32,28 @@ intern int pth_fiber_enter(void)
     return TRUE;
 }
 
+/* A broken internal invariant, as opposed to a failure that an API can
+   report. Name it before terminating. */
+intern void pth_win_fatal(const char *what)
+{
+    DWORD native = GetLastError();
+    fprintf(stderr, "**Pth** FATAL: %s (errno %d, Windows error %lu)\n",
+            what, errno, (unsigned long)native);
+    abort();
+}
+
 intern void pth_fiber_leave(void)
 {
     if (!ConvertFiberToThread())
-        abort();
+        pth_win_fatal("cannot convert the scheduler fiber back to a thread");
 }
 
 static VOID WINAPI fiber_entry(void *arg)
 {
     pth_mctx_t *ctx = arg;
     ctx->entry();
-    abort(); /* Returning from a fiber would terminate the host thread. */
+    /* Returning from a fiber would terminate the host thread. */
+    pth_win_fatal("a fiber entry function returned");
 }
 
 intern int pth_fiber_create(pth_mctx_t *ctx, void (*entry)(void), unsigned int reserve)

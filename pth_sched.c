@@ -106,6 +106,7 @@ struct pth_gsched_st {
     pth_time_t   loadticknext; /* next time point for load calculation  */
     pth_time_t   loadtickgap;  /* interval between load calculations    */
     void * volatile inbox;     /* wakeup inbox: MPSC stack of pth_gmsg_t */
+    void * volatile wakebox;   /* MPSC stack of threads holding wake tokens */
     /* MP control (auxiliary schedulers only) */
     int          stop;         /* shutdown was requested (PTH_GMSG_STOP) */
     pth_mctx_t   bootmctx;     /* OS thread context to return to on stop */
@@ -173,11 +174,10 @@ extern PTH_TLS pth_gsched_t *pth_gsched_active;
 typedef struct pth_gmsg_st pth_gmsg_t;
 struct pth_gmsg_st {
     struct pth_gmsg_st *next;   /* inbox linkage                          */
-    int                 kind;   /* PTH_GMSG_*                             */
+    int                 kind;   /* PTH_GMSG_* (wakeups use the wake stack) */
     pth_t               thread; /* subject thread                         */
     int                 sig;    /* PTH_GMSG_RAISE: signal number          */
 };
-#define PTH_GMSG_WAKE   1
 #define PTH_GMSG_SPAWN  2
 #define PTH_GMSG_STOP   3
 #define PTH_GMSG_REAP   4
@@ -247,6 +247,7 @@ intern int pth_scheduler_init(void)
 
     /* initialize the wakeup inbox */
     g->inbox = NULL;
+    g->wakebox = NULL;
 
     /* initialize MP control state */
     g->stop = FALSE;
@@ -342,12 +343,64 @@ intern int pth_gsched_post(pth_gsched_t *g, int kind, pth_t t)
     return TRUE;
 }
 
-/* Wake a thread just taken off a wait queue. The message names only the
-   thread: its event belongs to the home scheduler, which may have ended
-   the wait by the time the message is drained. */
-intern int pth_gsched_wake(pth_t t)
+/* Wake a thread just taken off a wait queue. This cannot fail: a lost
+   wakeup would strand the thread, so nothing is allocated. Each call adds
+   a token to the thread. The first token links the thread itself into its
+   home scheduler's wake stack, and the drain takes all tokens at once.
+   Only the thread is named: its event belongs to the home scheduler,
+   which may have ended the wait by the time the tokens are drained. */
+intern void pth_gsched_wake(pth_t t)
 {
-    return pth_gsched_post(t->sched_home, PTH_GMSG_WAKE, t);
+    pth_gsched_t *g = t->sched_home;
+    void *head;
+
+    if (pth_atomic_inc(&t->wake_tokens) == 1) {
+        do {
+            head = pth_atomic_ptr_load(&g->wakebox);
+            t->wake_next = (pth_t)head;
+        } while (!pth_atomic_ptr_cas(&g->wakebox, head, t));
+    }
+    if (g != pth_gsched_active)
+        pth_gsched_notify(g);
+    return;
+}
+
+/* Apply the wake tokens of every thread on the wake stack. */
+static int pth_gsched_drain_wakes(pth_gsched_t *g)
+{
+    pth_t w, next, rev;
+    int n, any = FALSE;
+
+    w = (pth_t)pth_atomic_ptr_xchg(&g->wakebox, NULL);
+    /* reverse the LIFO push order to obtain FIFO fairness */
+    rev = NULL;
+    while (w != NULL) {
+        next = w->wake_next;
+        w->wake_next = rev;
+        rev = w;
+        w = next;
+    }
+    while (rev != NULL) {
+        /* Read the link first. Once the tokens are taken a waker may push
+           the thread again, and the last stale token may free it. */
+        next = rev->wake_next;
+        n = pth_atomic_xchg(&rev->wake_tokens, 0);
+        /* A thread that left its park first (timeout, cancellation, exit)
+           has counted these tokens as stale: discard them, and release
+           the control block if only they kept it alive. */
+        while (n > 0 && rev->wq_stale > 0) {
+            n--;
+            rev->wq_stale--;
+        }
+        if (rev->wq_stale == 0 && rev->wq_zombie)
+            pth_tcb_free(rev);
+        else if (n > 0 && rev->wq_event != NULL)
+            /* the event manager then moves the thread to the ready queue */
+            rev->wq_event->ev_status = PTH_STATUS_OCCURRED;
+        any = TRUE;
+        rev = next;
+    }
+    return any;
 }
 
 #if PTH_HAVE_POSIX
@@ -401,7 +454,7 @@ intern void pth_gsched_kick_others(void)
 intern int pth_gsched_drain(pth_gsched_t *g)
 {
     pth_gmsg_t *m, *next, *rev;
-    int any = FALSE;
+    int any = pth_gsched_drain_wakes(g);
 
 #if !PTH_HAVE_POSIX && defined(PTH_MP)
     /* Observe shutdown before detaching the inbox so earlier work cannot
@@ -422,21 +475,7 @@ intern int pth_gsched_drain(pth_gsched_t *g)
     }
     while (rev != NULL) {
         next = rev->next;
-        if (rev->kind == PTH_GMSG_WAKE) {
-            /* Mark the thread's parked event as occurred. The event
-               manager then moves it to the ready queue. A thread that
-               left its park first (timeout, cancellation, exit) has
-               counted this message as stale: discard it, and release
-               the control block if only this message kept it alive. */
-            pth_t w = rev->thread;
-            if (w->wq_stale > 0) {
-                if (--w->wq_stale == 0 && w->wq_zombie)
-                    pth_tcb_free(w);
-            }
-            else if (w->wq_event != NULL)
-                w->wq_event->ev_status = PTH_STATUS_OCCURRED;
-        }
-        else if (rev->kind == PTH_GMSG_SPAWN) {
+        if (rev->kind == PTH_GMSG_SPAWN) {
             /* adopt a remotely spawned thread into our new queue */
 #if PTH_HAVE_POSIX
 #if PTH_MCTX_MTH(mcsc)
@@ -2800,7 +2839,7 @@ static void pth_worker_join(pth_gsched_t *g)
     PTH_OS_JOIN(g->osthread);
 #else
     if (thrd_join(g->osthread, NULL) != thrd_success)
-        abort();
+        pth_win_fatal("cannot join a scheduler worker thread");
     pth_wepoll_kill(g);
 #endif
     free(g);

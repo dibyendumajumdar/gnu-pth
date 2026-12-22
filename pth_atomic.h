@@ -8,7 +8,7 @@
 **
 **    pth_spin_lock/trylock/unlock  on a plain `volatile int' word
 **                                  (so public structs stay plain C)
-**    pth_atomic_t / pth_atomic_{load,store,inc,dec,cas}
+**    pth_atomic_t / pth_atomic_{load,store,xchg,inc,dec,cas}
 **    pth_atomic_ptr_{cas,xchg}     for lock-free pointer stacks
 **    PTH_TLS                       thread-local storage class
 **
@@ -32,6 +32,7 @@ typedef int pth_atomic_t;
 _Static_assert(sizeof(int) == sizeof(LONG), "Windows lock word size");
 #define pth_atomic_load(p)    InterlockedCompareExchange((volatile LONG *)(p), 0, 0)
 #define pth_atomic_store(p,v) InterlockedExchange((volatile LONG *)(p), (v))
+#define pth_atomic_xchg(p,v)  InterlockedExchange((volatile LONG *)(p), (v))
 #define pth_atomic_inc(p)     InterlockedIncrement((volatile LONG *)(p))
 #define pth_atomic_dec(p)     InterlockedDecrement((volatile LONG *)(p))
 static inline int pth_atomic_cas(volatile int *p, int expected, int desired)
@@ -109,6 +110,7 @@ typedef int pth_atomic_t;
 #define PTH_ATOMIC_INIT(v)     (v)
 #define pth_atomic_load(p)     __atomic_load_n((p), __ATOMIC_SEQ_CST)
 #define pth_atomic_store(p,v)  __atomic_store_n((p),(v), __ATOMIC_SEQ_CST)
+#define pth_atomic_xchg(p,v)   __atomic_exchange_n((p),(v), __ATOMIC_SEQ_CST)
 #define pth_atomic_inc(p)      __atomic_add_fetch((p),1, __ATOMIC_SEQ_CST)
 #define pth_atomic_dec(p)      __atomic_sub_fetch((p),1, __ATOMIC_SEQ_CST)
 static inline int pth_atomic_cas(pth_atomic_t *p, int expected, int desired)
@@ -184,6 +186,12 @@ typedef int pth_atomic_t;
 #define pth_atomic_store(p,v)  (*(p) = (v))
 #define pth_atomic_inc(p)      (++(*(p)))
 #define pth_atomic_dec(p)      (--(*(p)))
+static inline int pth_atomic_xchg(pth_atomic_t *p, int v)
+{
+    int old = *p;
+    *p = v;
+    return old;
+}
 static inline int pth_atomic_cas(pth_atomic_t *p, int expected, int desired)
 {
     if (*p == expected) { *p = desired; return 1; }

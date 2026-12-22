@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "test_windows_fault.h"
 
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "line %d: %s failed (errno %d, WSA %d)\n", \
@@ -12,6 +13,8 @@
 
 extern uint64_t pth_test_token(pth_event_t);
 extern void pth_test_late_read(uint64_t);
+extern unsigned pth_test_slots(void);
+extern int pth_test_recycle(SOCKET);
 
 static SOCKET udp(void)
 {
@@ -242,6 +245,214 @@ static void test_scale(void)
         CHECK(!pth_socket_close(sockets[i]));
 }
 
+#ifdef PTH_MP
+static void *foreign_idle(void *arg)
+{
+    CHECK(pth_sched_id() == 1);
+    return arg;
+}
+#endif
+
+/* Failures of the poller that an API can report must not end the process. */
+static void test_faults(void)
+{
+    SOCKET s = udp();
+    pth_event_t a = pth_socket_event(s, PTH_UNTIL_FD_EXCEPTION);
+    pth_event_t b = pth_socket_event(s, PTH_UNTIL_FD_READABLE);
+    pth_t ta, tb;
+    void *result;
+
+    /* A registration that cannot be added fails the wait. */
+    pth_test_arm(FAIL_CTL, 0);
+    CHECK(pth_wait(b) == -1 && errno == ENOMEM);
+    CHECK(pth_event_status(b) == PTH_STATUS_FAILED);
+
+    /* The poller itself fails once while a socket is being watched. */
+    ta = park(a);
+    tb = park(b);
+    pth_test_arm(FAIL_WAIT, 0);
+    CHECK(pth_nap(pth_time(0, 5000)) && !pth_test_fail(FAIL_WAIT, 0));
+
+    /* Cancelling one waiter narrows the interest mask. If that change
+       fails, the socket is no longer watched and the other waiter is told. */
+    pth_test_arm(FAIL_CTL, 0);
+    CHECK(pth_cancel(ta) && pth_join(ta, &result) && result == PTH_CANCELED);
+    CHECK(pth_join(tb, NULL) && pth_event_status(b) == PTH_STATUS_FAILED);
+    CHECK(!pth_test_fail(FAIL_CTL, 0));
+
+    /* The socket itself is intact and can be registered again. */
+    ping(s);
+    CHECK(pth_wait(b) == 1 && pth_event_status(b) == PTH_STATUS_OCCURRED);
+    CHECK(pth_event_free(a, PTH_FREE_THIS) && pth_event_free(b, PTH_FREE_THIS));
+    CHECK(!pth_socket_close(s));
+
+#ifdef PTH_MP
+    {
+        /* A dropped notification byte delays remote work, bounded by the
+           target's watchdog, instead of losing it. */
+        SOCKET unused = INVALID_SOCKET;
+        ULONGLONG start = GetTickCount64();
+        pth_t job;
+        pth_test_arm(FAIL_NOTIFY, 1);
+        job = pth_spawn_on(1, NULL, foreign_idle, &unused);
+        CHECK(job && pth_join(job, &result) && result == &unused);
+        CHECK(!pth_test_fail(FAIL_NOTIFY, 1) && GetTickCount64() - start < 5000);
+    }
+#endif
+}
+
+/* Thousands of idle sockets with gaps between their handle values. */
+static void test_sparse(void)
+{
+    enum { count = 4096, active = 8 };
+    static SOCKET sockets[2 * count];
+    static pth_event_t events[count];
+    pth_event_t timer = pth_event(PTH_EVENT_TIME, pth_timeout(0, 5000));
+    int i, tries, occurred;
+    CHECK(timer);
+    for (i = 0; i < 2 * count; ++i) {
+        sockets[i] = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        CHECK(sockets[i] != INVALID_SOCKET);
+    }
+    /* Free every other handle only now, so the survivors stay apart. */
+    for (i = 1; i < 2 * count; i += 2)
+        CHECK(!closesocket(sockets[i]));
+    for (i = 0; i < count; ++i) {
+        struct sockaddr_in addr = {0};
+        u_long nb = 1;
+        SOCKET s = sockets[i] = sockets[2 * i];
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(!bind(s, (struct sockaddr *)&addr, sizeof(addr)));
+        CHECK(!ioctlsocket(s, FIONBIO, &nb));
+        events[i] = pth_socket_event(s, PTH_UNTIL_FD_READABLE);
+        CHECK(events[i] && pth_event_concat(timer, events[i], NULL));
+    }
+    CHECK(pth_wait(timer) == 1 && pth_event_status(timer) == PTH_STATUS_OCCURRED);
+    pth_event_isolate(timer);
+    CHECK(pth_event_free(timer, PTH_FREE_THIS) && pth_test_slots() >= count);
+
+    for (i = 0; i < active; ++i)
+        ping(sockets[i * (count / active) + i]);
+    /* Readiness is level triggered, so a later wait reports all of them. */
+    for (tries = 0; pth_wait(events[0]) != active; ++tries)
+        CHECK(tries < 1000 && pth_nap(pth_time(0, 1000)));
+    for (i = occurred = 0; i < count; ++i) {
+        int hit = pth_event_status(events[i]) == PTH_STATUS_OCCURRED;
+        CHECK(hit == (i % (count / active + 1) == 0 && i / (count / active + 1) < active));
+        occurred += hit;
+    }
+    CHECK(occurred == active && pth_event_free(events[0], PTH_FREE_ALL));
+    for (i = 0; i < count; ++i)
+        CHECK(!pth_socket_close(sockets[i]));
+}
+
+/* One blocked receive per socket, ended in each of the four possible ways. */
+enum { BY_DATA, BY_TIMEOUT, BY_CANCEL, BY_CLOSE, churn_rounds = 2000 };
+
+struct churn {
+    SOCKET s;
+    int how;
+};
+
+static void free_event(void *arg)
+{
+    CHECK(pth_event_free(arg, PTH_FREE_THIS));
+}
+
+static void *churn_read(void *arg)
+{
+    struct churn *c = arg;
+    pth_event_t limit = pth_event(PTH_EVENT_TIME,
+                                  pth_timeout(c->how == BY_TIMEOUT ? 0 : 10, 1000));
+    char byte;
+    int n;
+    CHECK(limit && pth_cleanup_push(free_event, limit));
+    n = pth_recv_ev(c->s, &byte, 1, 0, limit);
+    if (c->how == BY_DATA)
+        CHECK(n == 1 && byte == 'x');
+    else
+        CHECK(n == SOCKET_ERROR &&
+              WSAGetLastError() == (c->how == BY_TIMEOUT ? WSAEINTR : WSAENOTSOCK));
+    pth_cleanup_pop(TRUE);
+    return c;
+}
+
+static void *churn(void *arg)
+{
+    unsigned slots = 0;
+    int i;
+    for (i = 0; i < churn_rounds; ++i) {
+        struct churn c = { udp(), i % 4 };
+        void *result;
+        pth_t t = pth_spawn(NULL, churn_read, &c);
+        CHECK(t && pth_yield(t));
+        if (c.how == BY_DATA)
+            ping(c.s);
+        else if (c.how == BY_CANCEL)
+            CHECK(pth_cancel(t));
+        else if (c.how == BY_CLOSE)
+            CHECK(!pth_socket_close(c.s));
+        CHECK(pth_join(t, &result));
+        CHECK(result == (c.how == BY_CANCEL ? PTH_CANCELED : (void *)&c));
+        if (c.how != BY_CLOSE)
+            CHECK(!pth_socket_close(c.s));
+        /* Every closed socket returns its slot, so the table stops growing. */
+        if (i == 8)
+            slots = pth_test_slots();
+        else if (i > 8)
+            CHECK(pth_test_slots() == slots);
+    }
+    return arg;
+}
+
+static void test_churn(void)
+{
+    pth_t workers[3];
+    int i, n = pth_sched_count();
+    for (i = 0; i < n; ++i) {
+        workers[i] = pth_spawn_on(i, NULL, churn, NULL);
+        CHECK(workers[i]);
+    }
+    for (i = 0; i < n; ++i)
+        CHECK(pth_join(workers[i], NULL));
+}
+
+/* The fiber was made ready by a datagram. Before it runs, the socket value
+   comes to denote a different socket. It must not read that socket. */
+static void *recycled_read(void *arg)
+{
+    char byte;
+    CHECK(pth_recv(*(SOCKET *)arg, &byte, 1, 0) == SOCKET_ERROR);
+    CHECK(WSAGetLastError() == WSAENOTSOCK && errno == EBADF);
+    return arg;
+}
+
+static void test_recycle(void)
+{
+    SOCKET s = udp();
+    pth_attr_t low = pth_attr_new(), bound;
+    pth_state_t state = PTH_STATE_WAITING;
+    char byte;
+    int tries;
+    pth_t t;
+    CHECK(low && pth_attr_set(low, PTH_ATTR_PRIO, PTH_PRIO_MIN));
+    t = pth_spawn(low, recycled_read, &s);
+    CHECK(t && pth_yield(t) && pth_attr_destroy(low));
+    bound = pth_attr_of(t);
+    CHECK(bound != NULL);
+    ping(s);
+    /* The reader has minimum priority, so after it becomes ready this
+       thread is dispatched first and can observe the ready state. */
+    for (tries = 0; state != PTH_STATE_READY; ++tries) {
+        CHECK(tries < 100000 && pth_yield(NULL));
+        CHECK(pth_attr_get(bound, PTH_ATTR_STATE, &state));
+    }
+    CHECK(pth_attr_destroy(bound) && pth_test_recycle(s));
+    CHECK(pth_join(t, NULL));
+    CHECK(recv(s, &byte, 1, 0) == 1 && byte == 'x' && !pth_socket_close(s));
+}
+
 int main(void)
 {
     int i;
@@ -258,6 +469,10 @@ int main(void)
     for (i = 0; i < 20; ++i)
         test_close();
     test_scale();
+    test_faults();
+    test_recycle();
+    test_sparse();
+    test_churn();
     CHECK(pth_mp_shutdown() && pth_kill());
     return 0;
 }
