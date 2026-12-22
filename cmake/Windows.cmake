@@ -42,28 +42,21 @@ if(PTH_MP)
     if(NOT PTH_HAVE_C11_THREADS)
         message(FATAL_ERROR "PTH_MP requires C11 threads on Windows")
     endif()
-    include(CMakePushCheckState)
-    cmake_push_check_state()
-    set(CMAKE_REQUIRED_FLAGS "/experimental:c11atomics")
     check_c_source_compiles([=[
-        #include <stdatomic.h>
+        #include <windows.h>
         int main(void) {
-            atomic_int count = 0;
-            _Atomic(void *) inbox = 0;
-            atomic_store_explicit(&inbox, &count, memory_order_release);
-            return atomic_load_explicit(&inbox, memory_order_acquire) != &count ||
-                   atomic_fetch_add(&count, 1);
+            volatile LONG count = 0;
+            void *volatile inbox = NULL;
+            InterlockedExchangePointer(&inbox, &count);
+            return InterlockedCompareExchange(&count, 1, 0) ||
+                   !InterlockedCompareExchangePointer(&inbox, NULL, NULL);
         }
-    ]=] PTH_HAVE_C11_ATOMICS)
-    cmake_pop_check_state()
-    if(NOT PTH_HAVE_C11_ATOMICS)
-        message(FATAL_ERROR "PTH_MP requires MSVC C11 atomics on Windows")
+    ]=] PTH_HAVE_INTERLOCKED)
+    if(NOT PTH_HAVE_INTERLOCKED)
+        message(FATAL_ERROR "PTH_MP requires Windows Interlocked operations")
     endif()
 endif()
 
-if(PTH_MP)
-    message(FATAL_ERROR "Windows workers are pending. Configure with -DPTH_MP=OFF")
-endif()
 set(HAVE_STRUCT_TIMESPEC 1)
 set(PTH_MCTX_MTH fiber)
 set(PTH_MCTX_DSP fiber)
@@ -96,6 +89,9 @@ add_library(pth STATIC ${win_sources} pth_vers.c)
 add_dependencies(pth pth_p_h)
 target_include_directories(pth PUBLIC "${GEN}" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(pth PRIVATE _CRT_SECURE_NO_WARNINGS)
+if(PTH_MP)
+    target_compile_definitions(pth PUBLIC PTH_MP)
+endif()
 if(PTH_COND_LEGACY_YIELD)
     target_compile_definitions(pth PRIVATE PTH_COND_LEGACY_YIELD)
 endif()
@@ -106,7 +102,13 @@ if(PTH_BUILD_TESTS)
     target_include_directories(test_windows_header PRIVATE "${GEN}")
     add_dependencies(test_windows_header pth_p_h)
     add_test(NAME test_windows_header COMMAND test_windows_header)
-    foreach(test test_windows_fiber test_std test_sync test_mutexfair)
+    set(win_tests test_windows_fiber test_std test_sync test_mutexfair)
+    if(PTH_MP)
+        list(APPEND win_tests test_mpsched test_join_mp test_mutexfair_mp
+             test_msgport_mp test_syncstress test_windows_mp
+             test_suspend_mp test_cancelblock_mp test_once_mp test_oncecancel_mp)
+    endif()
+    foreach(test IN LISTS win_tests)
         add_executable(${test} ${test}.c)
         target_link_libraries(${test} PRIVATE pth)
         add_test(NAME ${test} COMMAND ${test})

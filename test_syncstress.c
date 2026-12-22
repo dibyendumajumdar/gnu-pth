@@ -12,7 +12,7 @@
 #include <stdlib.h>
 
 #include "pth.h"
-#include "test_common.h"
+#include <stdint.h>
 
 #define NW    8        /* workers of each kind */
 #define NITER 3000     /* iterations per worker (kept modest: TSan is ~15x slow) */
@@ -79,7 +79,7 @@ int main(void)
     for (i = 0; i < NW; i++)
         th[i] = pth_spawn_on(i % ns, attr, mworker, NULL);
     for (i = 0; i < NW; i++)
-        th[NW + i] = pth_spawn_on(i % ns, attr, rwworker, (void *)(long)i);
+        th[NW + i] = pth_spawn_on(i % ns, attr, rwworker, (void *)(intptr_t)i);
     pth_attr_destroy(attr);
 
     for (i = 0; i < 2 * NW; i++)

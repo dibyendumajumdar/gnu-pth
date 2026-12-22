@@ -1,4 +1,4 @@
-/* Native Windows contexts and single-scheduler timer waits. */
+/* Native Windows contexts and scheduler waits. */
 #include "pth_p.h"
 
 #if cpp
@@ -152,8 +152,14 @@ static int event_ready(pth_event_t ev, int64_t wall, int64_t now, int64_t *delay
             return TRUE;
         left = as_us(ev->ev_args.FUNC.tv);
         break;
-    case PTH_EVENT_MSG:
-        return pth_ring_elements(&ev->ev_args.MSG.mp->mp_queue) > 0;
+    case PTH_EVENT_MSG: {
+        pth_msgport_t mp = ev->ev_args.MSG.mp;
+        int ready;
+        pth_spin_lock(&mp->mp_lock);
+        ready = pth_ring_elements(&mp->mp_queue) > 0;
+        pth_spin_unlock(&mp->mp_lock);
+        return ready;
+    }
     case PTH_EVENT_TID:
         return ev->ev_args.TID.tid ? ev->ev_args.TID.tid->state == ev->ev_goal
                                    : pth_pqueue_elements(&pth_DQ) > 0;
@@ -169,6 +175,7 @@ void pth_sched_eventmanager(pth_time_t *snapshot, int poll)
 {
     pth_t t, next;
     for (;;) {
+        DWORD timeout = INFINITE;
         int64_t delay = INT64_MAX;
         pth_time_t wall;
         int64_t now = monotonic_us();
@@ -200,12 +207,18 @@ void pth_sched_eventmanager(pth_time_t *snapshot, int poll)
             pth_win_monotonic(snapshot);
             return;
         }
-        if (delay == INT64_MAX)
-            Sleep(INFINITE);
-        else {
+        if (delay != INT64_MAX) {
             delay -= monotonic_us() - now;
-            if (delay > 0)
-                Sleep((DWORD)pth_util_min((delay + 999) / 1000, INFINITE - 1));
+            if (delay <= 0)
+                continue;
+            timeout = (DWORD)pth_util_min((delay + 999) / 1000, INFINITE - 1);
         }
+#ifdef PTH_MP
+        /* Always rescan the inbox and message ports after waking. */
+        if (WaitForSingleObject(pth_gsched_active->wake, timeout) == WAIT_FAILED)
+            abort();
+#else
+        Sleep(timeout);
+#endif
     }
 }

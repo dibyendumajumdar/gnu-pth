@@ -20,7 +20,59 @@
 #ifndef _PTH_ATOMIC_H_
 #define _PTH_ATOMIC_H_
 
-#if defined(PTH_MP)
+#if defined(PTH_MP) && !PTH_HAVE_POSIX
+
+#include <threads.h>
+#define PTH_TLS __declspec(thread)
+typedef int pth_atomic_t;
+#define PTH_ATOMIC_INIT(v) (v)
+
+/* Public lock fields remain plain C. LONG and int are both 32 bits on
+   Windows x64. Interlocked operations provide full memory barriers. */
+_Static_assert(sizeof(int) == sizeof(LONG), "Windows lock word size");
+#define pth_atomic_load(p)    InterlockedCompareExchange((volatile LONG *)(p), 0, 0)
+#define pth_atomic_store(p,v) InterlockedExchange((volatile LONG *)(p), (v))
+#define pth_atomic_inc(p)     InterlockedIncrement((volatile LONG *)(p))
+#define pth_atomic_dec(p)     InterlockedDecrement((volatile LONG *)(p))
+static inline int pth_atomic_cas(volatile int *p, int expected, int desired)
+{
+    return InterlockedCompareExchange((volatile LONG *)p, desired, expected) == expected;
+}
+static inline int pth_atomic_ptr_cas(void *volatile *p, void *expected, void *desired)
+{
+    return InterlockedCompareExchangePointer(p, desired, expected) == expected;
+}
+static inline void *pth_atomic_ptr_xchg(void *volatile *p, void *v)
+{
+    return InterlockedExchangePointer(p, v);
+}
+static inline void *pth_atomic_ptr_load(void *volatile *p)
+{
+    return InterlockedCompareExchangePointer(p, NULL, NULL);
+}
+
+#define PTH_SPIN_INIT 0
+static inline void pth_spin_init(volatile int *lock) { *lock = 0; }
+static inline int pth_spin_trylock(volatile int *lock) { return pth_atomic_cas(lock, 0, 1); }
+static inline void pth_spin_unlock(volatile int *lock) { pth_atomic_store(lock, 0); }
+static inline void pth_spin_lock(volatile int *lock)
+{
+    unsigned int n = 0;
+    while (!pth_spin_trylock(lock)) {
+        /* The volatile read is only a hint. The CAS acquires the lock. */
+        while (*lock) {
+            if (n < 256)
+                YieldProcessor();
+            else if (n < 272)
+                thrd_yield();
+            else
+                Sleep(1);
+            ++n;
+        }
+    }
+}
+
+#elif defined(PTH_MP)
 
 /*
  * MP build: require real atomics. We use the GCC/Clang __atomic

@@ -165,6 +165,8 @@ int pth_kill(void)
     if (pth_current != pth_main)
         return pth_error(FALSE, EPERM);
 #if !PTH_HAVE_POSIX
+    if (pth_sched_count() != 1)
+        return pth_error(FALSE, EBUSY);
     if (!IsThreadAFiber() || GetCurrentFiber() != pth_main->mctx.fiber)
         return pth_error(FALSE, EPERM);
 #endif

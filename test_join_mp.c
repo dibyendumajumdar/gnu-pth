@@ -3,6 +3,7 @@
    and no use-after-free. Also checks the already-dead fast path and that
    the same-scheduler path still works. */
 #include "pth.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -11,7 +12,7 @@
 
 static void *retworker(void *arg)
 {
-    long id = (long)arg;
+    intptr_t id = (intptr_t)arg;
     int i;
     for (i = 0; i < 3; i++)
         pth_yield(NULL);              /* encourage the joiner to block */
@@ -30,11 +31,11 @@ static long cj_bad;
 #define CJ_ITER    40
 static void *cjoiner(void *arg)
 {
-    long base = (long)arg;
+    intptr_t base = (intptr_t)arg;
     int i;
     for (i = 0; i < CJ_ITER; i++) {
         pth_attr_t a = pth_attr_new();
-        long tag = base*10000 + i;
+        intptr_t tag = base*10000 + i;
         pth_t w;
         void *r = NULL;
         pth_attr_set(a, PTH_ATTR_JOINABLE, TRUE);
@@ -75,9 +76,9 @@ int main(void)
     /* 3: many cross-scheduler joins spread over schedulers 1..NSCHED-1 */
     for (i = 0; i < NJOBS; i++) {
         int s = 1 + (i % (NSCHED - 1));
-        t = pth_spawn_on(s, attr, retworker, (void *)(long)i);
+        t = pth_spawn_on(s, attr, retworker, (void *)(intptr_t)i);
         ret = NULL;
-        if (!(t && pth_join(t, &ret) == TRUE && ret == (void *)(long)(0x1000 + i)))
+        if (!(t && pth_join(t, &ret) == TRUE && ret == (void *)(intptr_t)(0x1000 + i)))
             bad++;
     }
     printf("3 %d cross-sched joins: %s\n", NJOBS, bad == 0 ? "OK" : "FAIL");
@@ -97,7 +98,7 @@ int main(void)
         int k;
         cj_bad = 0;
         for (k = 0; k < CJ_JOINERS; k++)
-            j[k] = pth_spawn(attr, cjoiner, (void *)(long)k);
+            j[k] = pth_spawn(attr, cjoiner, (void *)(intptr_t)k);
         for (k = 0; k < CJ_JOINERS; k++)
             pth_join(j[k], NULL);      /* same-scheduler join of the joiners */
         printf("5 %d concurrent joiners x %d: %s\n",

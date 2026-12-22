@@ -1,8 +1,8 @@
 # Native Windows port of GNU Pth
 
-**Status:** Phase 2 builds a native static library with one cooperative
-scheduler. M:N workers and socket readiness are pending. Blocking native
-calls stall the scheduler.
+**Status:** Phase 3 builds a native static library with M:N scheduling.
+Socket readiness is pending. A blocking native call stalls every green
+thread on the calling scheduler.
 
 ### Building and testing on Windows
 
@@ -11,19 +11,35 @@ Python 3.8 or newer for private header generation. No Git Bash is needed.
 From the project root in PowerShell run
 
 ```powershell
-cmake -S . -B build-win -G "Visual Studio 18 2026" -A x64 -DPTH_MP=OFF
+cmake -S . -B build-win -G "Visual Studio 18 2026" -A x64 -DPTH_MP=ON
 cmake --build build-win --config Debug
 ctest --test-dir build-win -C Debug --output-on-failure
 ```
 
 Repeat the build and test commands with Release for the optimized build.
-Windows defaults to `PTH_MP=OFF`. Specify it explicitly for cached Phase 1
-builds. Unix defaults are unchanged.
+New builds default to `PTH_MP=ON`. Set it explicitly when reusing a Phase 2
+build directory. Use `-DPTH_MP=OFF` for a single-scheduler build. Unix
+defaults are unchanged.
 
 ### Current Windows behavior
 
 - Call `pth_init` and `pth_kill` from the same ordinary Windows thread.
   Initialization rejects a host already running as a fiber with `EPERM`.
+- `pth_init()` starts scheduler 0. Call `pth_mp_init(n)` to grow to a total
+  of up to 64 schedulers. Serialize lifecycle calls on scheduler 0. Finish
+  submitting work and join threads before `pth_mp_shutdown()`, then call
+  `pth_kill()`. Calling `pth_kill()` with live workers fails with `EBUSY`.
+- Each auxiliary scheduler uses a C11 thread. OS-thread TLS identifies
+  the active scheduler. Green-thread keys remain in the thread control
+  block. The scheduler count includes new workers only after the entire
+  group has initialized. Failed expansion leaves existing workers running.
+- Windows Interlocked operations protect the inbox and lock words without
+  requiring experimental compiler flags. Each scheduler waits on an
+  auto-reset event until a notification or its nearest timer. Publishers
+  signal after posting. Workers can coalesce notifications because each
+  wake drains the inbox and rechecks message ports. Shutdown uses a
+  separate atomic flag and keeps worker events open until all workers
+  have finished. Phase 4 will integrate wakeups with socket readiness.
 - The scheduler and green threads use Win32 fibers with floating-point
   context switching. Stack sizes are reserve requests with a 64 KiB
   minimum and 16 KiB initial commit request. Windows rounds these sizes.
@@ -34,6 +50,9 @@ builds. Unix defaults are unchanged.
 - `PTH_HAVE_POSIX` is 0. FD, select and signal events fail with `ENOSYS`.
   `pth_ctrl_t` is pointer-sized on Windows for `PTH_CTRL_GETNAME` and
   remains `long` on Unix.
+- `test_windows_mp` checks simultaneous worker progress on distinct OS
+  threads, stable affinity across yields, repeated expansion and shutdown,
+  and 1,600 remote spawn/join pairs per run.
 - `test_windows_fiber` exercises host conversion, cancellation, timer waits,
   repeated startup and shutdown, and reports process private bytes before
   spawning 256 fibers, while parked, and after exit before join.

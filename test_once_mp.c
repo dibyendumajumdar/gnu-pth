@@ -13,7 +13,11 @@ static pth_barrier_t startbar;   /* release all callers at once for contention *
 
 static void constructor(void *arg)
 {
-    __atomic_fetch_add(&ctor_runs, 1, __ATOMIC_SEQ_CST);  /* count runs */
+#if PTH_HAVE_POSIX
+    __atomic_fetch_add(&ctor_runs, 1, __ATOMIC_SEQ_CST);
+#else
+    InterlockedIncrement((volatile LONG *)&ctor_runs);
+#endif
     pth_nap(pth_time(0, 5000));        /* widen the window so racing schedulers overlap */
 }
 
@@ -47,7 +51,7 @@ int main(void)
     pth_mp_shutdown();
 
     {
-        int runs = __atomic_load_n(&ctor_runs, __ATOMIC_SEQ_CST);
+        int runs = ctor_runs; /* all workers joined */
         printf("callers=%d constructor_runs=%d %s\n", n, runs, runs==1?"OK":"FAIL");
         printf(runs==1 ? "ALL ONCE-MP TESTS PASSED\n" : "ONCE-MP TESTS FAILED\n");
         return runs==1 ? 0 : 1;

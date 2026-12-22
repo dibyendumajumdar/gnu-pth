@@ -26,7 +26,7 @@ if(WIN32 AND NOT CYGWIN)
 else()
     set(_unix_default ON)
 endif()
-option(PTH_MP            "Enable multi-scheduler (multi-CPU) support" ${_unix_default})
+option(PTH_MP            "Enable multi-scheduler (multi-CPU) support" ON)
 option(PTH_SCHED_POLL   "Use poll(2) not select(2) in the scheduler core (no FD_SETSIZE ceiling)" ${_unix_default})
 # The scalable readiness backend defaults to the platform-native one: epoll(7)
 # on Linux, kqueue(2) on *BSD/macOS. Fall back with -DPTH_SCHED_EPOLL=OFF /

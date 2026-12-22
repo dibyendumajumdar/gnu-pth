@@ -32,7 +32,7 @@
 #endif
 #include "pth_p.h"
 
-#ifdef PTH_MP
+#if defined(PTH_MP) && PTH_HAVE_POSIX
 /*
  * OS-thread primitives for the auxiliary schedulers. When Pth is built as
  * the POSIX pthread emulation (PTH_EMULATION, i.e. pthread.c is linked in),
@@ -109,7 +109,13 @@ struct pth_gsched_st {
     /* MP control (auxiliary schedulers only) */
     int          stop;         /* shutdown was requested (PTH_GMSG_STOP) */
     pth_mctx_t   bootmctx;     /* OS thread context to return to on stop */
+#if PTH_HAVE_POSIX
     unsigned long osthread;    /* pthread_t of the scheduler's OS thread */
+#elif defined(PTH_MP)
+    thrd_t osthread;
+    pth_atomic_t stop_requested; /* allocation-free shutdown notification */
+    HANDLE wake;               /* auto-reset, kept alive until all workers exit */
+#endif
     pth_atomic_t boot_done;    /* bootstrap finished flag                */
     int          boot_rc;      /* bootstrap result                       */
 #if defined(PTH_SCHED_EPOLL) || defined(PTH_SCHED_KQUEUE)
@@ -216,6 +222,12 @@ intern int pth_scheduler_init(void)
 #endif
 #endif
 
+#if !PTH_HAVE_POSIX && defined(PTH_MP)
+    g->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!g->wake)
+        return pth_error(FALSE, EAGAIN);
+#endif
+
     /* initialize the essential threads */
     g->sched   = NULL;
     g->current = NULL;
@@ -285,6 +297,10 @@ intern void pth_scheduler_kill(void)
 #if !PTH_HAVE_POSIX
     /* Cleanup of the main thread can enqueue a final synchronization wake. */
     pth_gsched_drain(g);
+#ifdef PTH_MP
+    if (g->id == 0)
+        CloseHandle(g->wake);
+#endif
 #endif
     /* drop all threads */
     pth_scheduler_drop();
@@ -299,15 +315,18 @@ intern void pth_scheduler_kill(void)
 #endif
     return;
 }
-/*
- * Wake a thread parked on a synchronization primitive: deliver a message
- * to its home scheduler's wakeup inbox. If that scheduler is a foreign
- * one it may currently be blocked in select(2), so we additionally kick
- * its signal pipe. Our own scheduler needs no kick because it always
- * drains the inbox before going to sleep. NOTE the ordering: the message
- * is pushed BEFORE the pipe byte is written; the event manager clears
- * the pipe BEFORE draining, so no wakeup can be lost.
- */
+/* Publish before notifying. The Windows auto-reset event remembers a
+   signal sent between the last inbox drain and the blocking wait. */
+static void pth_gsched_notify(pth_gsched_t *g)
+{
+#if PTH_HAVE_POSIX
+    pth_sc(write)(g->sigpipe[1], "!", 1);
+#elif defined(PTH_MP)
+    if (!SetEvent(g->wake))
+        abort(); /* an already published message cannot be rolled back */
+#endif
+}
+
 intern int pth_gsched_post(pth_gsched_t *g, int kind, pth_t t, pth_event_t ev)
 {
     pth_gmsg_t *m;
@@ -323,10 +342,8 @@ intern int pth_gsched_post(pth_gsched_t *g, int kind, pth_t t, pth_event_t ev)
         head = pth_atomic_ptr_load(&g->inbox);
         m->next = (pth_gmsg_t *)head;
     } while (!pth_atomic_ptr_cas(&g->inbox, head, m));
-#if PTH_HAVE_POSIX
     if (g != pth_gsched_active)
-        pth_sc(write)(g->sigpipe[1], "!", 1);
-#endif
+        pth_gsched_notify(g);
     return TRUE;
 }
 
@@ -359,12 +376,11 @@ intern int pth_gsched_post_raise(pth_gsched_t *g, pth_t t, int sig)
 
 #endif
 /*
- * Nudge every scheduler other than the caller's by writing a byte to its
- * signal pipe, so a scheduler asleep in poll(2)/select(2) wakes up and
+ * Nudge every scheduler other than the caller's so it wakes up and
  * re-evaluates its waiting threads. Used by pth_msgport_put(3): message
  * ports are polled (not on a directed-wakeup waiter queue), so a remote
  * put must break the target scheduler out of its sleep. No inbox message
- * is posted; the wakeup byte alone triggers a fresh event-manager pass.
+ * is posted; the notification alone triggers a fresh event-manager pass.
  */
 intern void pth_gsched_kick_others(void)
 {
@@ -374,7 +390,7 @@ intern void pth_gsched_kick_others(void)
     for (i = 0; i < n; i++) {
         pth_gsched_t *o = (i == 0) ? &pth_gsched_pri : pth_gsched_tab[i];
         if (o != NULL && o != self)
-            pth_sc(write)(o->sigpipe[1], "m", 1);
+            pth_gsched_notify(o);
     }
 #endif
     return;
@@ -390,6 +406,14 @@ intern int pth_gsched_drain(pth_gsched_t *g)
     pth_gmsg_t *m, *next, *rev;
     int any = FALSE;
 
+#if !PTH_HAVE_POSIX && defined(PTH_MP)
+    /* Observe shutdown before detaching the inbox so earlier work cannot
+       be skipped. Report the transition once, then continue normal waits. */
+    if (!g->stop && pth_atomic_load(&g->stop_requested)) {
+        g->stop = TRUE;
+        any = TRUE;
+    }
+#endif
     m = (pth_gmsg_t *)pth_atomic_ptr_xchg(&g->inbox, NULL);
     /* reverse the LIFO push order to obtain FIFO fairness */
     rev = NULL;
@@ -2669,24 +2693,31 @@ static void *pth_gsched_bootstrap(void *arg)
 {
     pth_gsched_t *g = (pth_gsched_t *)arg;
     pth_attr_t t_attr;
+#if PTH_HAVE_POSIX
     sigset_t ss;
+#endif
 
     /* route all Pth operations on this OS thread to our scheduler */
     pth_gsched_active = g;
 
+#if PTH_HAVE_POSIX
     /* signals are the business of scheduler 0 only */
     sigfillset(&ss);
     PTH_OS_SIGMASK(SIG_SETMASK, &ss, NULL);
+#else
+    if (!pth_fiber_enter())
+        goto failed;
+    g->bootmctx.fiber = GetCurrentFiber();
+#endif
 
-    /* per-scheduler state (queues, signal pipe, inbox) */
-    if (!pth_scheduler_init()) {
-        g->boot_rc = FALSE;
-        pth_atomic_store(&g->boot_done, 1);
-        return NULL;
-    }
+    /* per-scheduler state (queues, notification channel, inbox) */
+    if (!pth_scheduler_init())
+        goto leave_host;
 
     /* spawn the scheduler thread (green stack) */
     t_attr = pth_attr_new();
+    if (!t_attr)
+        goto drop_scheduler;
     pth_attr_set(t_attr, PTH_ATTR_PRIO,         PTH_PRIO_MAX);
     pth_attr_set(t_attr, PTH_ATTR_NAME,         "**SCHEDULER**");
     pth_attr_set(t_attr, PTH_ATTR_JOINABLE,     FALSE);
@@ -2695,12 +2726,8 @@ static void *pth_gsched_bootstrap(void *arg)
     pth_attr_set(t_attr, PTH_ATTR_STACK_ADDR,   NULL);
     g->sched = pth_spawn(t_attr, pth_scheduler, NULL);
     pth_attr_destroy(t_attr);
-    if (g->sched == NULL) {
-        pth_scheduler_kill();
-        g->boot_rc = FALSE;
-        pth_atomic_store(&g->boot_done, 1);
-        return NULL;
-    }
+    if (g->sched == NULL)
+        goto drop_scheduler;
 
     /* report success and enter the scheduler; it returns control here
        only after a PTH_GMSG_STOP once it has fully run dry */
@@ -2713,8 +2740,65 @@ static void *pth_gsched_bootstrap(void *arg)
     pth_tcb_free(g->sched);
     g->sched = NULL;
     pth_scheduler_kill();
+#if !PTH_HAVE_POSIX
+    pth_fiber_leave();
+#endif
     pth_atomic_inc(&pth_gsched_nexited);
     return NULL;
+
+drop_scheduler:
+    pth_scheduler_kill();
+leave_host:
+#if !PTH_HAVE_POSIX
+    pth_fiber_leave();
+failed:
+#endif
+    g->boot_rc = FALSE;
+    pth_atomic_store(&g->boot_done, 1);
+    return NULL;
+}
+
+#if !PTH_HAVE_POSIX
+static int pth_worker_main(void *arg)
+{
+    pth_gsched_bootstrap(arg);
+    return 0;
+}
+#endif
+
+static int pth_worker_start(pth_gsched_t *g)
+{
+#if PTH_HAVE_POSIX
+    return PTH_OS_CREATE(&g->osthread, pth_gsched_bootstrap, g);
+#else
+    int rc = thrd_create(&g->osthread, pth_worker_main, g);
+    if (rc == thrd_success)
+        return 0;
+    return rc == thrd_nomem ? ENOMEM : EAGAIN;
+#endif
+}
+
+static void pth_worker_stop(pth_gsched_t *g)
+{
+#if PTH_HAVE_POSIX
+    pth_gsched_post(g, PTH_GMSG_STOP, NULL, NULL);
+#else
+    pth_atomic_store(&g->stop_requested, TRUE);
+    pth_gsched_notify(g);
+#endif
+}
+
+static void pth_worker_join(pth_gsched_t *g)
+{
+#if PTH_HAVE_POSIX
+    PTH_OS_JOIN(g->osthread);
+#else
+    if (thrd_join(g->osthread, NULL) != thrd_success)
+        abort();
+    if (g->wake)
+        CloseHandle(g->wake);
+#endif
+    free(g);
 }
 #endif /* PTH_MP */
 
@@ -2737,28 +2821,51 @@ int pth_mp_init(int nsched)
         return pth_error(FALSE, ENOSYS);
     return TRUE;
 #else
-    while (pth_atomic_load(&pth_gsched_ntab) < nsched) {
-        pth_gsched_t *g;
-        int id = pth_atomic_load(&pth_gsched_ntab);
-
-        if ((g = (pth_gsched_t *)calloc(1, sizeof(pth_gsched_t))) == NULL)
-            return pth_error(FALSE, ENOMEM);
+    int first = pth_atomic_load(&pth_gsched_ntab);
+    int id, rc;
+    for (id = first; id < nsched; ++id) {
+        pth_gsched_t *g = calloc(1, sizeof(*g));
+        if (!g) {
+            rc = ENOMEM;
+            goto failed;
+        }
         g->id = id;
         pth_atomic_store(&g->boot_done, 0);
-        if (PTH_OS_CREATE(&g->osthread, pth_gsched_bootstrap, g) != 0) {
+        rc = pth_worker_start(g);
+        if (rc != 0) {
             free(g);
-            return pth_error(FALSE, EAGAIN);
+            goto failed;
         }
         while (!pth_atomic_load(&g->boot_done))
             pth_nap(pth_time(0, 1000));
         if (!g->boot_rc) {
-            free(g);
-            return pth_error(FALSE, EAGAIN);
+            pth_worker_join(g);
+            rc = EAGAIN;
+            goto failed;
         }
         pth_gsched_tab[id] = g;
+#if PTH_HAVE_POSIX
         pth_atomic_inc(&pth_gsched_ntab);
+#endif
     }
+#if !PTH_HAVE_POSIX
+    /* Publish the entire batch only once all workers have acknowledged. */
+    pth_atomic_store(&pth_gsched_ntab, id);
+#endif
     return TRUE;
+
+failed:
+#if !PTH_HAVE_POSIX
+    /* Unpublished workers cannot have application work needing scheduler 0. */
+    while (id > first) {
+        pth_gsched_t *g = pth_gsched_tab[--id];
+        pth_worker_stop(g);
+        pth_worker_join(g);
+        pth_gsched_tab[id] = NULL;
+        pth_atomic_dec(&pth_gsched_nexited);
+    }
+#endif
+    return pth_error(FALSE, rc);
 #endif
 }
 
@@ -2775,8 +2882,8 @@ int pth_mp_shutdown(void)
         return pth_error(FALSE, EPERM);
     n = pth_atomic_load(&pth_gsched_ntab);
     for (i = 1; i < n; i++)
-        pth_gsched_post(pth_gsched_tab[i], PTH_GMSG_STOP, NULL, NULL);
-    /* IMPORTANT: do not block this OS thread in pthread_join(3) while the
+        pth_worker_stop(pth_gsched_tab[i]);
+    /* IMPORTANT: do not block this OS thread joining workers while the
        auxiliaries are still winding down: our own scheduler must keep
        running, because threads on it may be part of the wakeup chains
        (e.g. barrier mutex handoffs) the auxiliaries' threads are waiting
@@ -2785,8 +2892,7 @@ int pth_mp_shutdown(void)
     while (pth_atomic_load(&pth_gsched_nexited) < n - 1)
         pth_nap(pth_time(0, 1000));
     for (i = 1; i < n; i++) {
-        PTH_OS_JOIN(pth_gsched_tab[i]->osthread);
-        free(pth_gsched_tab[i]);
+        pth_worker_join(pth_gsched_tab[i]);
         pth_gsched_tab[i] = NULL;
     }
     pth_atomic_store(&pth_gsched_ntab, 1);

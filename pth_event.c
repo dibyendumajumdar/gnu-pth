@@ -93,12 +93,27 @@ pth_event_t pth_event(unsigned long spec, ...)
     else if (spec & PTH_MODE_STATIC) {
         /* reuse static event structure */
         ev_key = va_arg(ap, pth_key_t *);
-        if (*ev_key == PTH_KEY_INIT)
-            pth_key_create(ev_key, pth_event_destructor);
-        ev = (pth_event_t)pth_key_getdata(*ev_key);
+        /* Key allocation scans multiple slots. Publish only the final key
+           when several schedulers first use the same static event. */
+        pth_key_t key = pth_atomic_load(ev_key);
+        if (key == PTH_KEY_INIT) {
+            if (!pth_key_create(&key, pth_event_destructor)) {
+                va_end(ap);
+                return NULL;
+            }
+            if (!pth_atomic_cas(ev_key, PTH_KEY_INIT, key)) {
+                pth_key_delete(key);
+                key = pth_atomic_load(ev_key);
+            }
+        }
+        ev = (pth_event_t)pth_key_getdata(key);
         if (ev == NULL) {
             ev = (pth_event_t)malloc(sizeof(struct pth_event_st));
-            pth_key_setdata(*ev_key, ev);
+            if (ev && !pth_key_setdata(key, ev)) {
+                free(ev);
+                va_end(ap);
+                return NULL;
+            }
         }
     }
     else {

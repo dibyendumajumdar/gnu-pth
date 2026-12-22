@@ -27,7 +27,7 @@
                                              -- D.E.Knuth */
 #include "pth_p.h"
 
-#if defined(PTH_MP)
+#if defined(PTH_MP) && PTH_HAVE_POSIX
 #include <sched.h>
 /*
  * Real-OS thread yield used by the spin-wait back-off in pth_atomic.h.  Defined

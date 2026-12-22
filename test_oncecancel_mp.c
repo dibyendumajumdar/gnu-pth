@@ -11,8 +11,14 @@ static volatile int first = 1;        /* first invocation blocks (to be cancelle
 
 static void initializer(void *arg)
 {
+#if PTH_HAVE_POSIX
     __atomic_add_fetch(&started, 1, __ATOMIC_SEQ_CST);
-    if (__atomic_exchange_n(&first, 0, __ATOMIC_SEQ_CST)) {
+    int won = __atomic_exchange_n(&first, 0, __ATOMIC_SEQ_CST);
+#else
+    InterlockedIncrement((volatile LONG *)&started);
+    int won = InterlockedExchange((volatile LONG *)&first, 0);
+#endif
+    if (won) {
         /* first caller: block at a cancellation point until cancelled */
         for (;;) {
             pth_cancel_point();
@@ -20,7 +26,11 @@ static void initializer(void *arg)
         }
     }
     /* a later caller: complete normally */
+#if PTH_HAVE_POSIX
     __atomic_store_n(&completed, 1, __ATOMIC_SEQ_CST);
+#else
+    InterlockedExchange((volatile LONG *)&completed, 1);
+#endif
 }
 
 static void *caller(void *arg) { pth_once(&once, initializer, NULL); return (void *)0x7; }

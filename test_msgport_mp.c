@@ -3,6 +3,7 @@
    every message is delivered (count + checksum) with no lost-wakeup hang,
    exercising the spinlock protection and the put()-side scheduler kick. */
 #include "pth.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -15,7 +16,7 @@ static pth_msgport_t port;
 
 static void *sender(void *arg)
 {
-    long base = (long)arg;      /* 1..NSEND */
+    intptr_t base = (intptr_t)arg;      /* 1..NSEND */
     int i;
     for (i = 0; i < NPER; i++) {
         pth_message_t *m = (pth_message_t *)malloc(sizeof(pth_message_t));
@@ -44,7 +45,7 @@ int main(void)
     port = pth_msgport_create("test-port");
 
     for (s = 1; s <= NSEND; s++) {
-        if (pth_spawn_on(s, attr, sender, (void *)(long)s) == NULL) {
+        if (pth_spawn_on(s, attr, sender, (void *)(intptr_t)s) == NULL) {
             fprintf(stderr, "spawn_on(%d) failed\n", s); return 1;
         }
         for (i = 0; i < NPER; i++)
@@ -58,7 +59,7 @@ int main(void)
         pth_wait(ev);
         while ((m = pth_msgport_get(port)) != NULL) {
             got++;
-            sum += (long)m->m_data;
+            sum += (long)(intptr_t)m->m_data;
             free(m);
         }
     }
