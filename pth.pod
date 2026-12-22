@@ -1261,9 +1261,10 @@ Readiness can also indicate EOF or an error.
 
 =item int B<pth_socket_close>(pth_socket_t I<s>);
 
-Native Windows only. The first successful wait registration assigns the
-socket to its scheduler. The assignment persists across waits. A wait
-or close from a different scheduler returns -1 with C<EBUSY>. Close the
+Native Windows only. The first cooperative socket operation or successful
+wait registration assigns the socket to its scheduler. The assignment
+persists across waits. I/O, wait or close from a different scheduler
+fails with C<EBUSY>. Close the
 socket through this function on the owner before scheduler shutdown.
 Direct closesocket calls on managed sockets are unsupported.
 
@@ -1744,6 +1745,29 @@ If I<uctx> is C<NULL>, C<FALSE> is returned instead of C<TRUE>. This is
 the only error possible.
 
 =back
+
+=head2 Native Windows Socket API
+
+The native Windows build provides pth_connect(3), pth_accept(3),
+pth_recv(3), pth_send(3), pth_recvfrom(3), pth_sendto(3) and their
+C<_ev> variants. The POSIX signatures below apply to Unix. On Windows,
+use C<pth_socket_t> for socket handles, C<int> for address lengths and
+C<int *> for address length pointers. Accept returns C<INVALID_SOCKET>
+on failure. Other calls return C<int> with C<SOCKET_ERROR> on failure.
+Winsock failures set C<errno> and preserve the native error for
+C<WSAGetLastError()>.
+
+The wrappers set nonblocking mode on first use and leave it enabled.
+Do not change it back. A newly accepted socket is nonblocking and can
+be handed to a worker before first use. Use pth_socket_close(3) on the
+owner scheduler when finished. A stream write may transfer fewer bytes
+than requested. Retry the remaining bytes. Buffer lengths above C<INT_MAX>
+fail with C<EMSGSIZE>. C<MSG_WAITALL> fails with C<EOPNOTSUPP>.
+
+An extra event that interrupts a wait yields C<EINTR>. Inspect the event
+status to identify the cause. The caller retains ownership of the event
+ring. Close an interrupted connect socket to abandon the pending Winsock
+operation. A socket closed during a wait causes C<EBADF>.
 
 =head2 Generalized POSIX Replacement API
 

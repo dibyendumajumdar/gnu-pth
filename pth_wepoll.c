@@ -12,6 +12,7 @@ struct pth_win_slot {
     win_poll *owner;
     slot *next;                 /* hash chain or owner's free list */
     uint32_t index, generation, mask;
+    uint64_t identity;          /* stable across rearming, invalidated on close */
     pth_event_t waiters;
 };
 
@@ -21,6 +22,7 @@ struct pth_win_poll {
     slot **slots;
     slot *unused;
     uint32_t count, capacity, active;
+    uint64_t next_identity;
     unsigned long fallback_waits;
 #ifdef PTH_WEPOLL_TEST
     HANDLE entered, release;
@@ -113,43 +115,96 @@ static void unlink_slot(slot **link)
     slot *s = *link;
     *link = s->next;
     s->fd = INVALID_SOCKET;
+    s->identity = 0;
     s->next = s->owner->unused;
     s->owner->unused = s;
+}
+
+/* Called under registry_lock. A socket gets an owner even when the first
+   I/O completes immediately and never needs a wepoll registration. */
+static slot *claim(win_poll *p, SOCKET fd, uint32_t mask)
+{
+    slot **link = lookup(fd);
+    slot *s = *link;
+    int fresh = !s;
+    if (s && s->owner != p) {
+        errno = EBUSY;
+        WSASetLastError(WSAEINPROGRESS);
+        return NULL;
+    }
+    if (fresh) {
+        s = allocate_slot(p);
+        if (!s) {
+            pth_winsock_error(WSA_NOT_ENOUGH_MEMORY);
+            return NULL;
+        }
+        s->fd = fd;
+        s->next = NULL;
+        *link = s;
+    }
+    if (mask) {
+        if (!set_mask(s, s->mask | mask)) {
+            if (fresh)
+                unlink_slot(link);
+            return NULL;
+        }
+    }
+    else if (!s->identity) {
+        u_long on = 1;
+        if (ioctlsocket(fd, FIONBIO, &on) == SOCKET_ERROR) {
+            int error = WSAGetLastError();
+            if (fresh)
+                unlink_slot(link);
+            pth_winsock_error(error);
+            return NULL;
+        }
+        s->identity = ++p->next_identity;
+    }
+    return s;
+}
+
+/* Established connections can do I/O on different schedulers concurrently.
+   The exclusive registry lock is needed only for first use and changes. */
+intern uint64_t pth_socket_identity(SOCKET fd)
+{
+    slot *s;
+    uint64_t identity;
+    AcquireSRWLockShared(&registry_lock);
+    s = *lookup(fd);
+    identity = s && s->owner == pth_gsched_active->winpoll ? s->identity : 0;
+    ReleaseSRWLockShared(&registry_lock);
+    return identity;
+}
+
+intern uint64_t pth_socket_prepare(SOCKET fd)
+{
+    uint64_t identity;
+    slot *s;
+    if (!pth_initialized && !pth_init())
+        return 0;
+    pth_cancel_point();
+    identity = pth_socket_identity(fd);
+    if (identity)
+        return identity;
+    AcquireSRWLockExclusive(&registry_lock);
+    s = claim(pth_gsched_active->winpoll, fd, 0);
+    identity = s ? s->identity : 0;
+    ReleaseSRWLockExclusive(&registry_lock);
+    return identity;
 }
 
 static int attach_one(win_poll *p, pth_event_t ev)
 {
     SOCKET fd = ev->ev_args.FD.fd;
     uint32_t mask = interests(ev);
-    slot **link, *s;
-    int fresh;
+    slot *s;
     if (fd == INVALID_SOCKET || !mask)
         return pth_error(FALSE, fd == INVALID_SOCKET ? EBADF : EINVAL);
     AcquireSRWLockExclusive(&registry_lock);
-    link = lookup(fd);
-    s = *link;
-    fresh = s == NULL;
-    if (fresh) {
-        s = allocate_slot(p);
-        if (!s) {
-            ReleaseSRWLockExclusive(&registry_lock);
-            return pth_error(FALSE, ENOMEM);
-        }
-        s->fd = fd;
-        s->next = NULL;
-        *link = s;
-    }
-    if (s->owner != p) {
-        ReleaseSRWLockExclusive(&registry_lock);
-        return pth_error(FALSE, EBUSY);
-    }
-    if (!set_mask(s, s->mask | mask)) {
-        if (fresh)
-            unlink_slot(link);
-        ReleaseSRWLockExclusive(&registry_lock);
-        return FALSE;
-    }
+    s = claim(p, fd, mask);
     ReleaseSRWLockExclusive(&registry_lock);
+    if (!s)
+        return FALSE;
     ev->ev_args.FD.slot = s;
     ev->ev_args.FD.next = s->waiters;
     s->waiters = ev;
@@ -208,13 +263,14 @@ int pth_socket_close(pth_socket_t fd)
     slot **link, *s;
     int rc, error;
     if (!pth_initialized || fd == INVALID_SOCKET)
-        return pth_error(-1, EBADF);
+        return pth_winsock_error(WSAENOTSOCK);
     AcquireSRWLockExclusive(&registry_lock);
     link = lookup(fd);
     s = *link;
     if (s) {
         if (s->owner != pth_gsched_active->winpoll) {
             ReleaseSRWLockExclusive(&registry_lock);
+            WSASetLastError(WSAEINPROGRESS);
             return pth_error(-1, EBUSY);
         }
         if (!set_mask(s, 0)) {
@@ -234,11 +290,7 @@ int pth_socket_close(pth_socket_t fd)
     if (!rc && s)
         unlink_slot(link);
     ReleaseSRWLockExclusive(&registry_lock);
-    if (rc == SOCKET_ERROR) {
-        WSASetLastError(error);
-        return pth_error(-1, error == WSAEWOULDBLOCK ? EAGAIN : EBADF);
-    }
-    return 0;
+    return rc == SOCKET_ERROR ? pth_winsock_error(error) : 0;
 }
 
 #ifdef PTH_MP

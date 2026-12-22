@@ -1,9 +1,8 @@
 # Native Windows port of GNU Pth
 
-**Status:** Phase 4 supports native M:N scheduling and level-triggered
-socket readiness through vendored wepoll. Cooperative socket I/O wrappers
-are pending. A blocking native call stalls every green thread on its
-scheduler.
+**Status:** Phase 5 supports native M:N scheduling and cooperative TCP
+and UDP I/O through vendored wepoll. A blocking native call stalls every
+green thread on its scheduler.
 
 ### Building and testing on Windows
 
@@ -60,24 +59,55 @@ defaults are unchanged.
   repeated startup and shutdown, and reports process private bytes before
   spawning 256 fibers, while parked, and after exit before join.
 
+### Cooperative socket I/O
+
+After `pth_init()`, use Winsock to create, bind and listen on sockets.
+Use `pth_connect`, `pth_accept`, `pth_send`, `pth_recv`, `pth_sendto` and
+`pth_recvfrom` for cooperative operations. They try the operation first
+and park only the calling fiber on `WSAEWOULDBLOCK`. Asynchronous connect
+checks `SO_ERROR`. Address lengths and byte-count results use `int`.
+Accept returns a full-width `pth_socket_t` or `INVALID_SOCKET`. Other
+calls return `SOCKET_ERROR` on failure. Native failures set `errno` and
+preserve the Winsock error for `WSAGetLastError()`.
+
+The first wrapper call sets nonblocking mode and leaves it enabled.
+Do not switch it back. Accepted sockets start nonblocking and may be
+handed to another scheduler before first use. TCP writes can be short.
+Loop over the remaining bytes. Requests above `INT_MAX` fail with
+`EMSGSIZE`. Receive with `MSG_WAITALL` fails with `EOPNOTSUPP`.
+
+Each operation has an `_ev` variant taking an extra event ring. For
+example, pass `pth_event(PTH_EVENT_TIME, pth_timeout(2, 0))` as the final
+argument to `pth_recv_ev` for a two-second deadline. If that event wakes
+the wait first, the operation fails with `EINTR` and the timer is marked
+as occurred. The caller owns and frees the ring. An interrupted connect
+can still complete in Winsock. Close the socket to abandon the attempt.
+
 ### Waiting for sockets
 
 Use `pth_socket_event(s, PTH_UNTIL_FD_READABLE)` or the write or exception
 goal with a nonblocking Winsock `SOCKET`. Pass the event to `pth_wait`
 and inspect `pth_event_status` before retrying I/O. Multiple waiters can
 share a socket using separate events. Readiness may indicate EOF or an
-error. The caller sets nonblocking mode and frees its events.
+error. For direct events the caller sets nonblocking mode and frees the
+events.
 
-The first successful registration binds a socket to its scheduler through
-timeouts and cancellation. Use `pth_socket_close(s)` on that scheduler
-before shutdown. A foreign wait or close fails with `EBUSY`. Managed
+The first wrapper use or successful event registration binds a socket to
+its scheduler through timeouts and cancellation. Use `pth_socket_close(s)`
+on that scheduler before shutdown. A foreign operation fails with `EBUSY`
+even if it could complete immediately. Managed
 close deregisters before calling `closesocket` and marks outstanding
 events failed. Direct native close of a managed socket is unsupported.
 The runtime closes only its internal sockets at teardown.
 
 The registry maps full-width socket values to per-scheduler slots.
 A generation and index travel through wepoll, so a stale result cannot
-target a later registration. `test_windows_wepoll` exercises stale tokens,
+target a later registration. A separate identity check after each wait
+protects a ready fiber from retrying on a recycled handle. This identity
+lasts through changes to the wepoll interest mask. `test_windows_netio`
+exercises loopback TCP and UDP, timer and cancellation cleanup, multiple
+readers racing with close, and two rounds of 120 concurrent receivers.
+`test_windows_wepoll` exercises stale tokens,
 shared interests, close, cancellation, TCP half-close, 160 UDP sockets,
 and a saturated notification pair at the sleep boundary.
 

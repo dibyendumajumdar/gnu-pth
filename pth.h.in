@@ -506,6 +506,20 @@ extern pth_event_t    pth_event(unsigned long, ...);
 extern pth_event_t    pth_socket_event(pth_socket_t, unsigned long);
 #if !PTH_HAVE_POSIX
 extern int            pth_socket_close(pth_socket_t);
+
+    /* Cooperative Winsock operations. Address lengths and byte counts use int. */
+extern int            pth_connect(pth_socket_t, const struct sockaddr *, int);
+extern int            pth_connect_ev(pth_socket_t, const struct sockaddr *, int, pth_event_t);
+extern pth_socket_t   pth_accept(pth_socket_t, struct sockaddr *, int *);
+extern pth_socket_t   pth_accept_ev(pth_socket_t, struct sockaddr *, int *, pth_event_t);
+extern int            pth_recv(pth_socket_t, void *, size_t, int);
+extern int            pth_recv_ev(pth_socket_t, void *, size_t, int, pth_event_t);
+extern int            pth_recvfrom(pth_socket_t, void *, size_t, int, struct sockaddr *, int *);
+extern int            pth_recvfrom_ev(pth_socket_t, void *, size_t, int, struct sockaddr *, int *, pth_event_t);
+extern int            pth_send(pth_socket_t, const void *, size_t, int);
+extern int            pth_send_ev(pth_socket_t, const void *, size_t, int, pth_event_t);
+extern int            pth_sendto(pth_socket_t, const void *, size_t, int, const struct sockaddr *, int);
+extern int            pth_sendto_ev(pth_socket_t, const void *, size_t, int, const struct sockaddr *, int, pth_event_t);
 #endif
 extern unsigned long  pth_event_typeof(pth_event_t);
 extern int            pth_event_extract(pth_event_t ev, ...);
