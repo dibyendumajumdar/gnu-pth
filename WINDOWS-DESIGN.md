@@ -1,0 +1,228 @@
+# Native Windows port of GNU Pth
+
+**Status:** Proposal. No Windows backend has been implemented or benchmarked.
+This document complements [MULTISCHED-DESIGN.md](MULTISCHED-DESIGN.md).
+
+## 1. Goals and scope
+
+Run the existing cooperative M:N scheduler natively on Windows 10/11 x64,
+initially as a static library built with CMake and a recent Visual Studio
+2022 toolchain. Neither WSL nor Cygwin should be needed to build or run it.
+
+Keep scheduling policy, thread ownership, queues, cancellation, joins,
+message ports, Pth synchronization and event composition in shared code.
+One OS thread runs each scheduler. Each green thread stays on its owning
+scheduler. Windows supplies context switching, not scheduling policy.
+
+The first release targets applications using these facilities, timers and
+TCP/UDP sockets. It is **not** a POSIX compatibility layer. Defer process
+forking, POSIX signals and signal masks, syscall interposition, pthread
+emulation, caller-provided stacks, and readiness for regular files, console
+handles and arbitrary pipes. Blocking native calls can stall a whole
+scheduler. Document this prominently in pth.pod.
+
+Expose capabilities in the generated public header. Omit APIs whose types
+have no Windows equivalent; reject unsupported options on shared APIs with
+a documented error. Never silently ignore a requested feature. Preserve
+existing Unix signatures, defaults and behaviour.
+
+## 2. Platform boundaries
+
+Use small internal functions and compile-time backend selection. Avoid a
+second scheduler loop or runtime dispatch on every context switch.
+
+| Responsibility | Existing Unix path | Proposed Windows path |
+| --- | --- | --- |
+| Scheduler workers | pthreads | C11 threads |
+| Machine contexts | pth_mctx.c methods | Win32 fibers |
+| Persistent socket readiness | epoll or kqueue | wepoll over Winsock2 |
+| Scheduler notification | nonblocking pipe | nonblocking loopback socket pair |
+| Elapsed time | existing time helpers | QueryPerformanceCounter |
+| Atomic operations | existing pth_atomic.h | C11 atomics or Interlocked |
+
+### Workers and scheduler state
+
+Replace the unsigned long worker identifier and direct OS macros in
+pth_sched.c with a private worker type and start/join adapters. Compile
+and link a probe for thrd_t, thrd_create and thrd_join. Adapt the worker
+entry point to return int and translate C11 result codes explicitly.
+Retain the existing bootstrap acknowledgement and exit protocol: creating
+a worker does not mean its scheduler is ready. Never block in join while
+the worker still needs progress from the calling scheduler.
+
+Keep signal masking in the Unix backend. Keep pthreads on Unix initially;
+changing that backend is a separate decision. If C11 threads are missing,
+fail configuration with a clear diagnostic for M:N builds. A future
+_beginthreadex adapter can support older runtimes.
+
+Use OS-thread TLS for the current scheduler, not for green-thread keys.
+Keep Pth keys and cleanup handlers in the thread control block (TCB).
+Verify errno and Winsock error handling across yields; capture failures
+before calling helpers that may overwrite the error.
+
+### Contexts and stacks
+
+1. Convert the calling thread and each worker with ConvertThreadToFiberEx.
+   Record the original fiber as the return context. Reject an already
+   converted host thread initially, before taking ownership of its state.
+2. Create scheduler and green-thread fibers with CreateFiberEx. Use a
+   correctly typed Windows callback that enters the Pth trampoline. Apply
+   a consistent floating-point context policy to all fibers.
+3. Switch with SwitchToFiber. Route normal return and cancellation through
+   Pth cleanup and transfer back to the scheduler. **Never return from the
+   fiber entry callback**: that would terminate the hosting OS thread.
+4. Delete stopped fibers only after switching off their stacks. Separate
+   stack reclamation from the joinable TCB's lifetime. Switch back to the
+   original fiber before deleting the scheduler and converting back with
+   ConvertFiberToThread. Unwind failed initialisation in reverse order.
+
+In pth_tcb.c bypass malloc, stack sentinels and free for fiber-owned stacks.
+Map requested stack size to reserve size with a documented minimum and
+separate initial commit. Test actual memory use with many idle fibers.
+Audit stack checks in the scheduler and pointer-to-long casts throughout
+the port: Windows x64 has 32-bit long and 64-bit pointers.
+
+### Time and contention
+
+Use a monotonic clock for elapsed intervals and retain wall-clock semantics
+for public absolute timestamps. Recompute remaining time after wakeups;
+round positive sub-millisecond waits up and clamp large values before
+passing milliseconds to wepoll. Reserve infinite waits for no deadline.
+
+Preserve the adaptive spinlock fast path and the acquire/release guarantees
+of pth_atomic.h, including pointer publication in the inbox. Probe atomics
+separately from threads. Use YieldProcessor for short spins, thrd_yield
+for OS yields and a bounded OS sleep for prolonged contention. Do not
+call Pth scheduling or interposed sleep functions while acquiring a lock.
+Measure Windows timer granularity before choosing backoff constants.
+
+Consider WaitOnAddress plus WakeByAddressSingle only after benchmarking.
+Parking requires an unlock notification protocol and a retry loop; it is
+not a drop-in replacement for sleep. Compare throughput, CPU and tail
+latency under oversubscription with test_mutexcontend.
+
+## 3. Networking and wakeups
+
+### Why wepoll
+
+Pth waits for readiness and retries an operation. wepoll preserves that
+model. Native I/O completion ports (IOCP) report completion of submitted
+operations, requiring new rules for buffer lifetime, timeout, cancellation
+and late completions. Choose wepoll for the first release. Keep backend
+details private, but do not assume IOCP could later replace wepoll without
+changes to the I/O wrappers.
+
+Pin a reviewed wepoll revision, record its licence and provide an offline
+build path. Link Winsock2 and any dependencies required by that revision.
+Balance WSAStartup and WSACleanup across successful and failed starts;
+release the library's Winsock reference only after all workers stop.
+
+### Handle types and API
+
+The existing epoll path in pth_sched.c uses an int poller and indexes
+evp_reg by descriptor. Neither assumption holds on Windows.
+
+- Use HANDLE for the wepoll instance, check for NULL and use epoll_close.
+- Use SOCKET and INVALID_SOCKET for sockets, and closesocket for disposal.
+  Do not cast sockets to int or treat CRT descriptors as sockets.
+- Introduce a public pth_socket_t (int on Unix, SOCKET on Windows) for
+  socket operations, including accept results. Audit prototypes, event
+  storage, variadic extraction, formatting and tests together. Provide a
+  typed socket-event constructor so callers need not guess a vararg type.
+- Retain Unix direct indexing. On Windows map SOCKET to a compact slot per
+  scheduler. Return a slot ID and generation in epoll_event.data.u64;
+  discard stale events after removal or reuse. Never expose a pointer into
+  a reallocatable array. Keep readiness aggregation for multiple waiters.
+
+Use level-triggered readiness. Require nonblocking sockets for cooperative
+I/O and document mode ownership for externally supplied sockets. On
+WSAEWOULDBLOCK, wait and retry. Check SO_ERROR after asynchronous connect.
+Translate Winsock errors consistently and test EOF, reset and half-close.
+
+For the first milestone with networking, restrict each socket's waits and
+close to one owner scheduler. Reject conflicting registrations explicitly.
+On managed close, invalidate the generation, deregister before closesocket,
+and resolve outstanding waiters with an error. Document that direct native
+close while registered is unsupported. Cross-scheduler socket sharing
+requires coordinated deregistration and acknowledgement before reuse.
+
+### Cross-scheduler notification
+
+The current sigpipe also wakes idle schedulers for inbox messages.
+wepoll cannot monitor a Windows anonymous pipe. Create a connected TCP
+pair on loopback per scheduler, verify the accepted peer, close the
+temporary listener and make both endpoints nonblocking. Register the read
+endpoint before publishing the scheduler as ready.
+
+1. Producer publishes the message to the existing atomic inbox, then
+   sends a notification byte. The byte carries no message data.
+2. Consumer drains the socket until it would block, then consumes the
+   inbox. Check pending work again before sleeping.
+3. Treat backpressure as a pending wake only when delivery is assured.
+   Use a bounded wait and inbox recheck as a fallback during bring-up.
+   Treat EOF or permanent socket errors as scheduler failures, not idle
+   readiness. Stop producers before tearing down the pair.
+
+Start without explicit wake coalescing. Stress the race between draining,
+publishing and entering the wait before optimising it. A Win32 event
+alone cannot interrupt a blocked wepoll wait.
+
+## 4. Implementation plan
+
+Each phase should leave the Unix build and tests passing. Estimates are
+engineering days for planning, not measured delivery commitments.
+
+| Phase | Work | Exit criterion | Days |
+| --- | --- | --- | ---: |
+| 1. Build | Isolate POSIX checks, headers and sources; add capability probes and Windows configuration | Clean native configure, header generation and public-header compile test | 3-5 |
+| 2. Fibers | Implement contexts, stack ownership, time and single-scheduler waits | Spawn, yield, join, cancel, timers and repeated init/kill pass | 3-5 |
+| 3. M:N | Add C11 workers, TLS, atomics and notification interface; use a temporary native event for idle waits if necessary | Multiple workers make progress, wake and shut down without application networking | 3-5 |
+| 4. Readiness | Integrate wepoll, socket registry and loopback notifications | Idle worker wakes from wepoll; stale events and shutdown races tested | 5-10 |
+| 5. Socket API | Port wrappers, socket events, error translation and close handling | Loopback TCP/UDP, cancellation, timeouts and handle reuse pass | 5-10 |
+| 6. Release | Stress, performance, CI, packaging and pth.pod capability table | Installed library builds and runs a standalone consumer on clean Windows | 5-10 |
+
+Total: **24-45 engineering days**, excluding full POSIX emulation. Revisit
+after phases 1 and 2, especially if the compiler exposes further assumptions
+about Unix headers, C extensions or stack management.
+
+### Build details
+
+Replace the blanket native Windows rejection in CMakeLists.txt only once
+the platform branch can diagnose unsupported combinations. Select fibers
+instead of probing Unix context methods. Keep wepoll distinct from Linux
+PTH_SCHED_EPOLL and its poll dependencies. Disable unsupported emulation
+and interposition options with explicit configuration errors if requested.
+
+The current pth_p.h generator invokes sh and shtool scpp to extract private
+declarations. Provide a portable generator or equivalent CMake step and
+compare its output against the existing generator on Unix. Verify dependency
+tracking by editing an input and rebuilding. Test on a Windows host without
+Git Bash on PATH. Do not require developers to maintain two private headers.
+
+## 5. Verification and release gates
+
+- Run Debug and Release CTest jobs on Windows x64, plus Linux epoll and
+  Unix fallback configurations. Run both single and multiple schedulers.
+  Report unsupported tests as such, not as passing.
+- Port test_mpsched, test_join_mp, test_mutexfair_mp, test_msgport_mp and
+  test_syncstress first. Split signal-specific assertions from cancellation
+  tests. Verify actual worker overlap and stable scheduler affinity.
+- Adapt test_netio_mp and test_epoll_scale to loopback sockets. Include
+  more sockets than FD_SETSIZE, sparse handle values, many idle sockets,
+  concurrent timers, rapid close/reopen and cancellation during waits.
+- Force inbox publication at the sleep boundary and saturate the wakeup
+  socket. Check every message is processed exactly once. Use watchdogs and
+  count fallback wakeups so a periodic timeout cannot hide lost notifications.
+- Inject failures during worker creation, fiber allocation and socket setup.
+  Repeat startup and shutdown while monitoring handle count and committed
+  memory. Verify that host threads survive green-thread exit.
+- Record context switches per second, idle CPU, wake latency percentiles,
+  memory per fiber and lock contention results. Compare like-for-like
+  workloads and publish toolchain, hardware and scheduler counts.
+
+## References
+
+- [Microsoft: Fibers](https://learn.microsoft.com/en-us/windows/win32/procthread/fibers)
+- [Microsoft: CreateFiberEx](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createfiberex)
+- [Microsoft: C11 threads in Visual Studio](https://devblogs.microsoft.com/cppblog/c11-threads-in-visual-studio-2022-version-17-8-preview-2/)
+- [wepoll API and limitations](https://github.com/piscisaureus/wepoll)
