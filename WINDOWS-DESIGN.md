@@ -1,8 +1,9 @@
 # Native Windows port of GNU Pth
 
-**Status:** Phase 3 builds a native static library with M:N scheduling.
-Socket readiness is pending. A blocking native call stalls every green
-thread on the calling scheduler.
+**Status:** Phase 4 supports native M:N scheduling and level-triggered
+socket readiness through vendored wepoll. Cooperative socket I/O wrappers
+are pending. A blocking native call stalls every green thread on its
+scheduler.
 
 ### Building and testing on Windows
 
@@ -34,12 +35,14 @@ defaults are unchanged.
   block. The scheduler count includes new workers only after the entire
   group has initialized. Failed expansion leaves existing workers running.
 - Windows Interlocked operations protect the inbox and lock words without
-  requiring experimental compiler flags. Each scheduler waits on an
-  auto-reset event until a notification or its nearest timer. Publishers
-  signal after posting. Workers can coalesce notifications because each
-  wake drains the inbox and rechecks message ports. Shutdown uses a
-  separate atomic flag and keeps worker events open until all workers
-  have finished. Phase 4 will integrate wakeups with socket readiness.
+  requiring experimental compiler flags. Each scheduler owns a wepoll
+  instance. M:N builds register a verified TCP loopback pair per scheduler
+  before publishing it. Producers send after posting. Consumers drain
+  notification bytes and recheck the inbox and message ports. A full
+  buffer leaves earlier bytes outstanding. A one-second watchdog bounds
+  long M:N waits. Shutdown keeps notification sockets alive until all
+  workers have finished. Pth balances its own Winsock references. The
+  vendored wepoll library retains its separate process-wide reference.
 - The scheduler and green threads use Win32 fibers with floating-point
   context switching. Stack sizes are reserve requests with a 64 KiB
   minimum and 16 KiB initial commit request. Windows rounds these sizes.
@@ -47,7 +50,7 @@ defaults are unchanged.
 - Relative naps and execution accounting use QueryPerformanceCounter.
   Absolute timer events use Unix wall time in Winsock's `timeval`.
   Its signed 32-bit seconds field limits dates to January 2038.
-- `PTH_HAVE_POSIX` is 0. FD, select and signal events fail with `ENOSYS`.
+- `PTH_HAVE_POSIX` is 0. Select and signal events fail with `ENOSYS`.
   `pth_ctrl_t` is pointer-sized on Windows for `PTH_CTRL_GETNAME` and
   remains `long` on Unix.
 - `test_windows_mp` checks simultaneous worker progress on distinct OS
@@ -56,6 +59,27 @@ defaults are unchanged.
 - `test_windows_fiber` exercises host conversion, cancellation, timer waits,
   repeated startup and shutdown, and reports process private bytes before
   spawning 256 fibers, while parked, and after exit before join.
+
+### Waiting for sockets
+
+Use `pth_socket_event(s, PTH_UNTIL_FD_READABLE)` or the write or exception
+goal with a nonblocking Winsock `SOCKET`. Pass the event to `pth_wait`
+and inspect `pth_event_status` before retrying I/O. Multiple waiters can
+share a socket using separate events. Readiness may indicate EOF or an
+error. The caller sets nonblocking mode and frees its events.
+
+The first successful registration binds a socket to its scheduler through
+timeouts and cancellation. Use `pth_socket_close(s)` on that scheduler
+before shutdown. A foreign wait or close fails with `EBUSY`. Managed
+close deregisters before calling `closesocket` and marks outstanding
+events failed. Direct native close of a managed socket is unsupported.
+The runtime closes only its internal sockets at teardown.
+
+The registry maps full-width socket values to per-scheduler slots.
+A generation and index travel through wepoll, so a stale result cannot
+target a later registration. `test_windows_wepoll` exercises stale tokens,
+shared interests, close, cancellation, TCP half-close, 160 UDP sockets,
+and a saturated notification pair at the sleep boundary.
 
 This document complements [MULTISCHED-DESIGN.md](MULTISCHED-DESIGN.md).
 

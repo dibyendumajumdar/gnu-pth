@@ -1246,6 +1246,31 @@ of event rings.
 
 =over 4
 
+=item pth_event_t B<pth_socket_event>(pth_socket_t I<s>, unsigned long I<goals>);
+
+Create a socket event with one or more of C<PTH_UNTIL_FD_READABLE>,
+C<PTH_UNTIL_FD_WRITEABLE> and C<PTH_UNTIL_FD_EXCEPTION>. The handle type
+C<pth_socket_t> is C<int> on Unix and C<SOCKET> on native Windows.
+Pass a pointer to that type to pth_event_extract(3).
+
+On native Windows, C<PTH_EVENT_FD> supports only Winsock sockets.
+Use a separate event for each waiter. Set the socket to nonblocking mode
+before use. B<A blocking native call stalls the entire scheduler.>
+After pth_wait(3), check the event status and retry the operation.
+Readiness can also indicate EOF or an error.
+
+=item int B<pth_socket_close>(pth_socket_t I<s>);
+
+Native Windows only. The first successful wait registration assigns the
+socket to its scheduler. The assignment persists across waits. A wait
+or close from a different scheduler returns -1 with C<EBUSY>. Close the
+socket through this function on the owner before scheduler shutdown.
+Direct closesocket calls on managed sockets are unsupported.
+
+Returns zero on success and -1 on error. Pending events for a socket
+closed this way count as C<PTH_STATUS_FAILED> in pth_wait(3), with
+C<errno> set to C<EBADF>. Free those events before reusing the handle.
+
 =item pth_event_t B<pth_event>(unsigned long I<spec>, ...);
 
 This creates a new event ring consisting of a single initial event.  The type

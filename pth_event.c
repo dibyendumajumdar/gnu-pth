@@ -45,8 +45,14 @@ struct pth_event_st {
     int64_t deadline_us;
 #endif
     union {
+        struct {
+            pth_socket_t fd;
+#if !PTH_HAVE_POSIX
+            struct pth_win_slot *slot;
+            pth_event_t next;
+#endif
+        } FD;
 #if PTH_HAVE_POSIX
-        struct { int fd; }                                          FD;
         struct { int *n; int nfd; fd_set *rfds, *wfds, *efds; }     SELECT;
         struct { sigset_t *sigs; int *sig; }                        SIGS;
 #endif
@@ -80,7 +86,7 @@ pth_event_t pth_event(unsigned long spec, ...)
     va_list ap;
 
 #if !PTH_HAVE_POSIX
-    if (spec & (PTH_EVENT_FD | PTH_EVENT_SELECT | PTH_EVENT_SIGS))
+    if (spec & (PTH_EVENT_SELECT | PTH_EVENT_SIGS))
         return pth_error(NULL, ENOSYS);
 #endif
     va_start(ap, spec);
@@ -140,18 +146,22 @@ pth_event_t pth_event(unsigned long spec, ...)
     ev->ev_status = PTH_STATUS_PENDING;
 
     /* initialize event specific ingredients */
-#if PTH_HAVE_POSIX
     if (spec & PTH_EVENT_FD) {
-        /* filedescriptor event */
-        int fd = va_arg(ap, int);
+        pth_socket_t fd = va_arg(ap, pth_socket_t);
+#if PTH_HAVE_POSIX
         if (!pth_util_fd_valid(fd))
             return pth_error((pth_event_t)NULL, EBADF);
+#else
+        ev->ev_args.FD.slot = NULL;
+        ev->ev_args.FD.next = NULL;
+#endif
         ev->ev_type = PTH_EVENT_FD;
         ev->ev_goal = (int)(spec & (PTH_UNTIL_FD_READABLE|\
                                     PTH_UNTIL_FD_WRITEABLE|\
                                     PTH_UNTIL_FD_EXCEPTION));
         ev->ev_args.FD.fd = fd;
     }
+#if PTH_HAVE_POSIX
     else if (spec & PTH_EVENT_SELECT) {
         /* filedescriptor set select event */
         int *n = va_arg(ap, int *);
@@ -176,9 +186,8 @@ pth_event_t pth_event(unsigned long spec, ...)
         ev->ev_args.SIGS.sigs = sigs;
         ev->ev_args.SIGS.sig = sig;
     }
-    else
 #endif
-    if (spec & PTH_EVENT_TIME) {
+    else if (spec & PTH_EVENT_TIME) {
         /* interrupt request event */
         pth_time_t tv = va_arg(ap, pth_time_t);
 #if !PTH_HAVE_POSIX
@@ -252,6 +261,20 @@ pth_event_t pth_event(unsigned long spec, ...)
     return ev;
 }
 
+/* Typed entry point for socket handles, which are pointer-sized on Windows. */
+pth_event_t pth_socket_event(pth_socket_t fd, unsigned long goals)
+{
+    const unsigned long allowed = PTH_UNTIL_FD_READABLE | PTH_UNTIL_FD_WRITEABLE |
+                                  PTH_UNTIL_FD_EXCEPTION;
+    if (!goals || (goals & ~allowed))
+        return pth_error(NULL, EINVAL);
+#if !PTH_HAVE_POSIX
+    if (fd == INVALID_SOCKET)
+        return pth_error(NULL, EBADF);
+#endif
+    return pth_event(PTH_EVENT_FD | goals, fd);
+}
+
 /* determine type of event */
 unsigned long pth_event_typeof(pth_event_t ev)
 {
@@ -270,12 +293,11 @@ int pth_event_extract(pth_event_t ev, ...)
     va_start(ap, ev);
 
     /* extract event specific ingredients */
-#if PTH_HAVE_POSIX
     if (ev->ev_type & PTH_EVENT_FD) {
-        /* filedescriptor event */
-        int *fd = va_arg(ap, int *);
+        pth_socket_t *fd = va_arg(ap, pth_socket_t *);
         *fd = ev->ev_args.FD.fd;
     }
+#if PTH_HAVE_POSIX
     else if (ev->ev_type & PTH_EVENT_SIGS) {
         /* signal set event */
         sigset_t **sigs = va_arg(ap, sigset_t **);
@@ -283,9 +305,8 @@ int pth_event_extract(pth_event_t ev, ...)
         *sigs = ev->ev_args.SIGS.sigs;
         *sig = ev->ev_args.SIGS.sig;
     }
-    else
 #endif
-    if (ev->ev_type & PTH_EVENT_TIME) {
+    else if (ev->ev_type & PTH_EVENT_TIME) {
         /* interrupt request event */
         pth_time_t *tv = va_arg(ap, pth_time_t *);
         *tv = ev->ev_args.TIME.tv;
@@ -435,6 +456,15 @@ int pth_wait(pth_event_t ev_ring)
         return pth_error(-1, EINVAL);
     pth_debug2("pth_wait: enter from thread \"%s\"", pth_current->name);
 
+#if !PTH_HAVE_POSIX
+    /* A ring cannot be attached to two concurrent waits. */
+    ev = ev_ring;
+    do {
+        if (ev->ev_type == PTH_EVENT_FD && ev->ev_args.FD.slot)
+            return pth_error(-1, EBUSY);
+        ev = ev->ev_next;
+    } while (ev != ev_ring);
+#endif
     /* mark all events in waiting ring as still pending */
     ev = ev_ring;
     do {
@@ -443,6 +473,10 @@ int pth_wait(pth_event_t ev_ring)
         ev = ev->ev_next;
     } while (ev != ev_ring);
 
+#if !PTH_HAVE_POSIX
+    if (!pth_wepoll_attach(ev_ring))
+        return -1;
+#endif
     /* link event ring to current thread */
     pth_current->events = ev_ring;
 
@@ -463,6 +497,10 @@ int pth_wait(pth_event_t ev_ring)
     do {
         if (ev->ev_status != PTH_STATUS_PENDING) {
             pth_debug2("pth_wait: non-pending event 0x%lx", (unsigned long)ev);
+#if !PTH_HAVE_POSIX
+            if (ev->ev_type == PTH_EVENT_FD && ev->ev_status == PTH_STATUS_FAILED)
+                errno = EBADF;
+#endif
             nonpending++;
         }
         ev = ev->ev_next;

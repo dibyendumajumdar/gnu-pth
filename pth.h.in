@@ -183,6 +183,11 @@ enum {
 
     /* the event structure */
 typedef struct pth_event_st *pth_event_t;
+#if PTH_HAVE_POSIX
+typedef int pth_socket_t;
+#else
+typedef SOCKET pth_socket_t;
+#endif
 struct pth_event_st;
 
     /* event subject classes */
@@ -498,6 +503,10 @@ extern void           pth_cancel_point(void);
 
     /* event functions */
 extern pth_event_t    pth_event(unsigned long, ...);
+extern pth_event_t    pth_socket_event(pth_socket_t, unsigned long);
+#if !PTH_HAVE_POSIX
+extern int            pth_socket_close(pth_socket_t);
+#endif
 extern unsigned long  pth_event_typeof(pth_event_t);
 extern int            pth_event_extract(pth_event_t ev, ...);
 extern pth_event_t    pth_event_concat(pth_event_t, ...);

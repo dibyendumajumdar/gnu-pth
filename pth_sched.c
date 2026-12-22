@@ -111,10 +111,12 @@ struct pth_gsched_st {
     pth_mctx_t   bootmctx;     /* OS thread context to return to on stop */
 #if PTH_HAVE_POSIX
     unsigned long osthread;    /* pthread_t of the scheduler's OS thread */
-#elif defined(PTH_MP)
+#else
+    struct pth_win_poll *winpoll;
+#ifdef PTH_MP
     thrd_t osthread;
     pth_atomic_t stop_requested; /* allocation-free shutdown notification */
-    HANDLE wake;               /* auto-reset, kept alive until all workers exit */
+#endif
 #endif
     pth_atomic_t boot_done;    /* bootstrap finished flag                */
     int          boot_rc;      /* bootstrap result                       */
@@ -220,12 +222,9 @@ intern int pth_scheduler_init(void)
     if (!pth_evp_init(g))
         return pth_error(FALSE, errno);
 #endif
-#endif
-
-#if !PTH_HAVE_POSIX && defined(PTH_MP)
-    g->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!g->wake)
-        return pth_error(FALSE, EAGAIN);
+#else
+    if (!pth_wepoll_init(g))
+        return FALSE;
 #endif
 
     /* initialize the essential threads */
@@ -297,10 +296,9 @@ intern void pth_scheduler_kill(void)
 #if !PTH_HAVE_POSIX
     /* Cleanup of the main thread can enqueue a final synchronization wake. */
     pth_gsched_drain(g);
-#ifdef PTH_MP
+    /* Workers may still receive broadcasts until all producers stop. */
     if (g->id == 0)
-        CloseHandle(g->wake);
-#endif
+        pth_wepoll_kill(g);
 #endif
     /* drop all threads */
     pth_scheduler_drop();
@@ -315,15 +313,14 @@ intern void pth_scheduler_kill(void)
 #endif
     return;
 }
-/* Publish before notifying. The Windows auto-reset event remembers a
+/* Publish before notifying. The Windows loopback socket buffers a
    signal sent between the last inbox drain and the blocking wait. */
 static void pth_gsched_notify(pth_gsched_t *g)
 {
 #if PTH_HAVE_POSIX
     pth_sc(write)(g->sigpipe[1], "!", 1);
 #elif defined(PTH_MP)
-    if (!SetEvent(g->wake))
-        abort(); /* an already published message cannot be rolled back */
+    pth_wepoll_notify(g);
 #endif
 }
 
@@ -2795,8 +2792,7 @@ static void pth_worker_join(pth_gsched_t *g)
 #else
     if (thrd_join(g->osthread, NULL) != thrd_success)
         abort();
-    if (g->wake)
-        CloseHandle(g->wake);
+    pth_wepoll_kill(g);
 #endif
     free(g);
 }

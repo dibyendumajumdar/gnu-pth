@@ -175,10 +175,12 @@ void pth_sched_eventmanager(pth_time_t *snapshot, int poll)
 {
     pth_t t, next;
     for (;;) {
-        DWORD timeout = INFINITE;
+        int timeout = -1;
         int64_t delay = INT64_MAX;
         pth_time_t wall;
         int64_t now = monotonic_us();
+        if (poll)
+            pth_wepoll_wait(pth_gsched_active, 0);
         pth_time_set(&wall, PTH_TIME_NOW);
         if (pth_gsched_drain(pth_gsched_active))
             poll = TRUE;
@@ -197,6 +199,7 @@ void pth_sched_eventmanager(pth_time_t *snapshot, int poll)
                 } while (ev != t->events);
             }
             if (ready) {
+                pth_wepoll_detach(t->events);
                 pth_pqueue_delete(&pth_WQ, t);
                 t->state = PTH_STATE_READY;
                 pth_pqueue_insert(&pth_RQ, t->prio + 1, t);
@@ -211,14 +214,8 @@ void pth_sched_eventmanager(pth_time_t *snapshot, int poll)
             delay -= monotonic_us() - now;
             if (delay <= 0)
                 continue;
-            timeout = (DWORD)pth_util_min((delay + 999) / 1000, INFINITE - 1);
+            timeout = (int)pth_util_min((delay + 999) / 1000, INT_MAX);
         }
-#ifdef PTH_MP
-        /* Always rescan the inbox and message ports after waking. */
-        if (WaitForSingleObject(pth_gsched_active->wake, timeout) == WAIT_FAILED)
-            abort();
-#else
-        Sleep(timeout);
-#endif
+        pth_wepoll_wait(pth_gsched_active, timeout);
     }
 }

@@ -1,0 +1,448 @@
+/* Native Windows socket readiness and scheduler notification. */
+#include "pth_p.h"
+#include "wepoll/wepoll.h"
+
+typedef struct pth_win_poll win_poll;
+typedef struct pth_win_slot slot;
+
+/* Slots have stable addresses. Only the owner updates its waiter lists.
+   The process-wide hash serializes first use, foreign access and close. */
+struct pth_win_slot {
+    SOCKET fd;
+    win_poll *owner;
+    slot *next;                 /* hash chain or owner's free list */
+    uint32_t index, generation, mask;
+    pth_event_t waiters;
+};
+
+struct pth_win_poll {
+    HANDLE port;
+    SOCKET reader, writer;
+    slot **slots;
+    slot *unused;
+    uint32_t count, capacity, active;
+    unsigned long fallback_waits;
+#ifdef PTH_WEPOLL_TEST
+    HANDLE entered, release;
+#endif
+};
+
+static SRWLOCK registry_lock = SRWLOCK_INIT;
+static slot *owners[1024];
+
+/* Called under registry_lock. */
+static slot **lookup(SOCKET fd)
+{
+    uintptr_t hash = fd ^ (fd >> 32);
+    slot **link = &owners[((hash >> 2) ^ (hash >> 12)) % 1024];
+    while (*link && (*link)->fd != fd)
+        link = &(*link)->next;
+    return link;
+}
+
+static slot *allocate_slot(win_poll *p)
+{
+    slot *s = p->unused;
+    if (s) {
+        p->unused = s->next;
+        return s;
+    }
+    if (p->count == p->capacity) {
+        uint32_t cap = p->capacity ? p->capacity * 2 : 32;
+        slot **slots;
+        if (cap <= p->capacity)
+            return NULL;
+        slots = realloc(p->slots, cap * sizeof(*slots));
+        if (!slots)
+            return NULL;
+        p->slots = slots;
+        p->capacity = cap;
+    }
+    s = calloc(1, sizeof(*s));
+    if (s) {
+        s->owner = p;
+        s->index = p->count;
+        p->slots[p->count++] = s;
+    }
+    return s;
+}
+
+static uint32_t interests(pth_event_t ev)
+{
+    uint32_t mask = 0;
+    if (ev->ev_goal & PTH_UNTIL_FD_READABLE)
+        mask |= EPOLLIN | EPOLLRDHUP;
+    if (ev->ev_goal & PTH_UNTIL_FD_WRITEABLE)
+        mask |= EPOLLOUT;
+    if (ev->ev_goal & PTH_UNTIL_FD_EXCEPTION)
+        mask |= EPOLLPRI;
+    return mask;
+}
+
+static uint64_t token(slot *s)
+{
+    return ((uint64_t)s->generation << 32) | s->index;
+}
+
+/* Zero is reserved for the scheduler notification socket. Each ADD uses
+   a fresh generation, including rearming the same SOCKET after a timeout. */
+static int set_mask(slot *s, uint32_t mask)
+{
+    win_poll *p = s->owner;
+    struct epoll_event e = {0};
+    int op;
+    if (mask == s->mask)
+        return TRUE;
+    if (!s->mask && ++s->generation == 0)
+        ++s->generation;
+    e.data.u64 = token(s);
+    e.events = mask;
+    op = !mask ? EPOLL_CTL_DEL : s->mask ? EPOLL_CTL_MOD : EPOLL_CTL_ADD;
+    if (epoll_ctl(p->port, op, s->fd, &e) != 0)
+        return FALSE;
+    if (!s->mask)
+        ++p->active;
+    if (!mask)
+        --p->active;
+    s->mask = mask;
+    return TRUE;
+}
+
+static void unlink_slot(slot **link)
+{
+    slot *s = *link;
+    *link = s->next;
+    s->fd = INVALID_SOCKET;
+    s->next = s->owner->unused;
+    s->owner->unused = s;
+}
+
+static int attach_one(win_poll *p, pth_event_t ev)
+{
+    SOCKET fd = ev->ev_args.FD.fd;
+    uint32_t mask = interests(ev);
+    slot **link, *s;
+    int fresh;
+    if (fd == INVALID_SOCKET || !mask)
+        return pth_error(FALSE, fd == INVALID_SOCKET ? EBADF : EINVAL);
+    AcquireSRWLockExclusive(&registry_lock);
+    link = lookup(fd);
+    s = *link;
+    fresh = s == NULL;
+    if (fresh) {
+        s = allocate_slot(p);
+        if (!s) {
+            ReleaseSRWLockExclusive(&registry_lock);
+            return pth_error(FALSE, ENOMEM);
+        }
+        s->fd = fd;
+        s->next = NULL;
+        *link = s;
+    }
+    if (s->owner != p) {
+        ReleaseSRWLockExclusive(&registry_lock);
+        return pth_error(FALSE, EBUSY);
+    }
+    if (!set_mask(s, s->mask | mask)) {
+        if (fresh)
+            unlink_slot(link);
+        ReleaseSRWLockExclusive(&registry_lock);
+        return FALSE;
+    }
+    ReleaseSRWLockExclusive(&registry_lock);
+    ev->ev_args.FD.slot = s;
+    ev->ev_args.FD.next = s->waiters;
+    s->waiters = ev;
+    return TRUE;
+}
+
+static void refresh(slot *s)
+{
+    uint32_t mask = 0;
+    pth_event_t ev;
+    for (ev = s->waiters; ev; ev = ev->ev_args.FD.next)
+        if (ev->ev_status == PTH_STATUS_PENDING)
+            mask |= interests(ev);
+    if (!set_mask(s, mask))
+        abort(); /* the owner must deregister before native close */
+}
+
+intern void pth_wepoll_detach(pth_event_t ring)
+{
+    pth_event_t ev = ring;
+    if (!ring)
+        return;
+    do {
+        if (ev->ev_type == PTH_EVENT_FD && ev->ev_args.FD.slot) {
+            slot *s = ev->ev_args.FD.slot;
+            pth_event_t *link = &s->waiters;
+            while (*link != ev)
+                link = &(*link)->ev_args.FD.next;
+            *link = ev->ev_args.FD.next;
+            ev->ev_args.FD.slot = NULL;
+            ev->ev_args.FD.next = NULL;
+            refresh(s);
+        }
+        ev = ev->ev_next;
+    } while (ev != ring);
+}
+
+intern int pth_wepoll_attach(pth_event_t ring)
+{
+    pth_event_t ev = ring;
+    do {
+        if (ev->ev_type == PTH_EVENT_FD &&
+            !attach_one(pth_gsched_active->winpoll, ev)) {
+            int error = errno;
+            ev->ev_status = PTH_STATUS_FAILED;
+            pth_wepoll_detach(ring);
+            return pth_error(FALSE, error);
+        }
+        ev = ev->ev_next;
+    } while (ev != ring);
+    return TRUE;
+}
+
+int pth_socket_close(pth_socket_t fd)
+{
+    slot **link, *s;
+    int rc, error;
+    if (!pth_initialized || fd == INVALID_SOCKET)
+        return pth_error(-1, EBADF);
+    AcquireSRWLockExclusive(&registry_lock);
+    link = lookup(fd);
+    s = *link;
+    if (s) {
+        if (s->owner != pth_gsched_active->winpoll) {
+            ReleaseSRWLockExclusive(&registry_lock);
+            return pth_error(-1, EBUSY);
+        }
+        if (!set_mask(s, 0)) {
+            ReleaseSRWLockExclusive(&registry_lock);
+            return -1;
+        }
+        while (s->waiters) {
+            pth_event_t ev = s->waiters;
+            s->waiters = ev->ev_args.FD.next;
+            ev->ev_args.FD.slot = NULL;
+            ev->ev_args.FD.next = NULL;
+            ev->ev_status = PTH_STATUS_FAILED;
+        }
+    }
+    rc = closesocket(fd);
+    error = rc == SOCKET_ERROR ? WSAGetLastError() : 0;
+    if (!rc && s)
+        unlink_slot(link);
+    ReleaseSRWLockExclusive(&registry_lock);
+    if (rc == SOCKET_ERROR) {
+        WSASetLastError(error);
+        return pth_error(-1, error == WSAEWOULDBLOCK ? EAGAIN : EBADF);
+    }
+    return 0;
+}
+
+#ifdef PTH_MP
+static int make_pair(win_poll *p)
+{
+    struct sockaddr_in addr = {0}, peer, client;
+    int len = sizeof(addr);
+    BOOL on = TRUE;
+    u_long nb = 1;
+    SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (listener == INVALID_SOCKET)
+        return FALSE;
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    p->writer = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (p->writer == INVALID_SOCKET ||
+        setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (char *)&on, sizeof(on)) ||
+        bind(listener, (struct sockaddr *)&addr, len) ||
+        getsockname(listener, (struct sockaddr *)&addr, &len) ||
+        listen(listener, 1) ||
+        connect(p->writer, (struct sockaddr *)&addr, len) ||
+        getsockname(p->writer, (struct sockaddr *)&client, &len)) {
+        closesocket(listener);
+        return FALSE;
+    }
+    p->reader = accept(listener, (struct sockaddr *)&peer, &len);
+    closesocket(listener);
+    return p->reader != INVALID_SOCKET &&
+           peer.sin_family == AF_INET && peer.sin_port == client.sin_port &&
+           peer.sin_addr.s_addr == client.sin_addr.s_addr &&
+           !setsockopt(p->writer, IPPROTO_TCP, TCP_NODELAY, (char *)&on, sizeof(on)) &&
+           !ioctlsocket(p->reader, FIONBIO, &nb) && !ioctlsocket(p->writer, FIONBIO, &nb);
+}
+
+static int register_wake(win_poll *p)
+{
+    struct epoll_event e = {0};
+    e.events = EPOLLIN;
+    return make_pair(p) && !epoll_ctl(p->port, EPOLL_CTL_ADD, p->reader, &e);
+}
+#endif
+
+intern int pth_wepoll_init(pth_gsched_t *g)
+{
+    WSADATA data;
+    win_poll *p = calloc(1, sizeof(*p));
+    if (!p)
+        return pth_error(FALSE, ENOMEM);
+    if (WSAStartup(MAKEWORD(2, 2), &data)) {
+        free(p);
+        return pth_error(FALSE, EAGAIN);
+    }
+    g->winpoll = p;
+    p->reader = p->writer = INVALID_SOCKET;
+    p->port = epoll_create1(0);
+    if (!p->port)
+        goto failed;
+#ifdef PTH_MP
+    if (!register_wake(p))
+        goto failed;
+#endif
+    return TRUE;
+
+failed:
+    pth_wepoll_kill(g);
+    return pth_error(FALSE, EAGAIN);
+}
+
+intern void pth_wepoll_kill(pth_gsched_t *g)
+{
+    win_poll *p = g->winpoll;
+    uint32_t i;
+    if (!p)
+        return;
+    if (p->port)
+        epoll_close(p->port);
+    if (p->reader != INVALID_SOCKET)
+        closesocket(p->reader);
+    if (p->writer != INVALID_SOCKET)
+        closesocket(p->writer);
+    AcquireSRWLockExclusive(&registry_lock);
+    for (i = 0; i < p->count; ++i) {
+        slot *s = p->slots[i];
+        if (s->fd != INVALID_SOCKET)
+            *lookup(s->fd) = s->next;
+        free(s);
+    }
+    ReleaseSRWLockExclusive(&registry_lock);
+    free(p->slots);
+    free(p);
+    g->winpoll = NULL;
+    WSACleanup();
+}
+
+intern void pth_wepoll_notify(pth_gsched_t *g)
+{
+    DWORD saved = GetLastError();
+    int rc = send(g->winpoll->writer, "!", 1, 0);
+    if (rc != 1 && !(rc == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK))
+        abort();
+    SetLastError(saved);
+}
+
+static void drain(win_poll *p)
+{
+    char buf[1024];
+    int n;
+    do {
+        n = recv(p->reader, buf, sizeof(buf), 0);
+    } while (n > 0);
+    if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK)
+        abort();
+}
+
+static void dispatch(win_poll *p, uint64_t id, uint32_t events)
+{
+    uint32_t index = (uint32_t)id;
+    slot *s;
+    pth_event_t ev;
+    if (index >= p->count)
+        return;
+    s = p->slots[index];
+    if (!s->mask || token(s) != id)
+        return;
+    for (ev = s->waiters; ev; ev = ev->ev_args.FD.next)
+        if (events & (interests(ev) | EPOLLERR | EPOLLHUP))
+            ev->ev_status = PTH_STATUS_OCCURRED;
+    /* Suspended waiters may remain outside the run queues indefinitely. */
+    refresh(s);
+}
+
+intern void pth_wepoll_wait(pth_gsched_t *g, int timeout)
+{
+    win_poll *p = g->winpoll;
+    struct epoll_event events[64];
+    int n, i, watchdog = FALSE;
+    if (timeout == 0 && !p->active)
+        return;
+#ifdef PTH_MP
+    /* Bring-up watchdog. A full nonblocking send buffer implies earlier
+       bytes are outstanding. Recheck the inbox even if no byte arrives. */
+    if (timeout < 0 || timeout > 1000) {
+        watchdog = TRUE;
+        timeout = 1000;
+    }
+#else
+    if (!p->active) {
+        Sleep(timeout < 0 ? INFINITE : (DWORD)timeout);
+        return;
+    }
+#endif
+#ifdef PTH_WEPOLL_TEST
+    if (timeout && p->entered) {
+        SetEvent(p->entered);
+        if (WaitForSingleObject(p->release, 5000) != WAIT_OBJECT_0)
+            abort();
+        p->entered = NULL;
+    }
+#endif
+    n = epoll_wait(p->port, events, 64, timeout);
+    if (n < 0)
+        abort();
+    if (!n && watchdog)
+        ++p->fallback_waits;
+    for (i = 0; i < n; ++i) {
+        if (events[i].data.u64 == 0)
+            drain(p);
+        else
+            dispatch(p, events[i].data.u64, events[i].events);
+    }
+}
+
+#ifdef PTH_WEPOLL_TEST
+#ifdef PTH_MP
+/* Pause only the next blocking wait, after checking the inbox. */
+unsigned long pth_test_wait_gate(HANDLE entered, HANDLE release)
+{
+    win_poll *p = pth_gsched_active->winpoll;
+    p->entered = entered;
+    p->release = release;
+    return p->fallback_waits;
+}
+
+int pth_test_fill_wake(int sid)
+{
+    SOCKET writer = pth_gsched_tab[sid]->winpoll->writer;
+    static const char data[16384] = {0};
+    for (int i = 0; i < 1024; ++i) {
+        if (send(writer, data, sizeof(data), 0) == SOCKET_ERROR)
+            return WSAGetLastError() == WSAEWOULDBLOCK;
+    }
+    return FALSE;
+}
+#endif
+
+/* Reproduce a late completion deterministically, independent of the OS
+   handle allocator and completion ordering. */
+uint64_t pth_test_token(pth_event_t ev)
+{
+    return token(ev->ev_args.FD.slot);
+}
+
+void pth_test_late_read(uint64_t old)
+{
+    dispatch(pth_gsched_active->winpoll, old, EPOLLIN);
+}
+#endif

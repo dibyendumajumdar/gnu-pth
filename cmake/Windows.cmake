@@ -72,7 +72,7 @@ configure_file(pth_acmac.h.in "${GEN}/pth_acmac.h" @ONLY)
 configure_file(pth.h.in "${GEN}/pth.h" @ONLY)
 
 set(win_sources
-    pth_debug.c pth_errno.c pth_ring.c pth_win32.c pth_clean.c pth_time.c
+    pth_debug.c pth_errno.c pth_ring.c pth_win32.c pth_wepoll.c pth_clean.c pth_time.c
     pth_tcb.c pth_util.c pth_pqueue.c pth_event.c pth_sched.c pth_data.c
     pth_msg.c pth_cancel.c pth_sync.c pth_attr.c pth_lib.c)
 set(_hsrc_paths ${win_sources})
@@ -85,7 +85,8 @@ add_custom_command(OUTPUT "${GEN}/pth_p.h"
     DEPENDS "${generator}" pth_p.h.in pth_atomic.h ${_hsrc_paths}
     VERBATIM)
 add_custom_target(pth_p_h ALL DEPENDS "${GEN}/pth_p.h")
-add_library(pth STATIC ${win_sources} pth_vers.c)
+add_library(pth STATIC ${win_sources} pth_vers.c wepoll/wepoll.c)
+target_link_libraries(pth PUBLIC ws2_32)
 add_dependencies(pth pth_p_h)
 target_include_directories(pth PUBLIC "${GEN}" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(pth PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -98,11 +99,12 @@ endif()
 
 if(PTH_BUILD_TESTS)
     enable_testing()
+    target_compile_definitions(pth PRIVATE PTH_WEPOLL_TEST)
     add_executable(test_windows_header test_windows_header.c)
     target_include_directories(test_windows_header PRIVATE "${GEN}")
     add_dependencies(test_windows_header pth_p_h)
     add_test(NAME test_windows_header COMMAND test_windows_header)
-    set(win_tests test_windows_fiber test_std test_sync test_mutexfair)
+    set(win_tests test_windows_wepoll test_windows_fiber test_std test_sync test_mutexfair)
     if(PTH_MP)
         list(APPEND win_tests test_mpsched test_join_mp test_mutexfair_mp
              test_msgport_mp test_syncstress test_windows_mp

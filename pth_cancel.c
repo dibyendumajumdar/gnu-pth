@@ -86,6 +86,9 @@ intern int pth_cancel_local(pth_t thread)
             return pth_error(FALSE, ESRCH);
         pth_pqueue_delete(q, thread);
 
+#if !PTH_HAVE_POSIX
+        pth_wepoll_detach(thread->events);
+#endif
         /* execute cleanups (these deregister the thread from any sync
            primitive wait queue it was parked on) */
         pth_thread_cleanup(thread);
