@@ -391,6 +391,103 @@ Git Bash on PATH. Do not require developers to maintain two private headers.
   memory per fiber and lock contention results. Compare like-for-like
   workloads and publish toolchain, hardware and scheduler counts.
 
+## 6. Post-implementation review through Phase 6
+
+Reviewed commit `60da909` against the design and release gates above.
+The port is ready for application integration testing. Before recommending
+production use, resolve the two reproduced failures below and audit the
+lifetime of cross-scheduler wakeups. The review found no need to redesign
+the scheduler or replace the networking backend.
+
+### Implementation and verification status
+
+| Area | Evidence at Phase 6 |
+| --- | --- |
+| Native build | MSVC x64, portable header generation and capability probes |
+| Fibers and timers | Host conversion, stack reclamation, monotonic intervals and absolute wall-clock events |
+| M:N scheduling | C11 workers, scheduler TLS, Interlocked operations, worker overlap, affinity and startup rollback |
+| Networking | Vendored wepoll, generation checks, socket ownership, cooperative TCP/UDP and loopback wakeups |
+| Windows tests | Visual Studio 2026 on Windows 10 passed 19/19 M:N and 8/8 single-scheduler tests in each of Debug and Release |
+| Linux regression tests | WSL passed 20/20 epoll and 7/7 poll tests |
+| Packaging | The standalone UDP consumer passed against all four relocated ZIPs locally. Hosted clean-machine verification remains open |
+
+### Reproduced correctness issues
+
+1. **Disabled cancellation interrupts waits.** A green thread set
+   `PTH_CANCEL_DISABLE | PTH_CANCEL_DEFERRED` and started a one-second
+   nap. Another thread requested its cancellation. The nap returned
+   `FALSE` after 0 ms instead of completing after one second.
+   In `pth_win32.c`, `pth_sched_eventmanager` treats a pending cancellation
+   request as sufficient to wake the waiter. In `pth_cancel.c`,
+   `pth_cancel_point` checks whether cancellation is enabled and leaves
+   the request pending when disabled. Subsequent waits may also wake
+   early. Check the analogous Unix scheduler paths and verify that the
+   pending request is honored once cancellation is enabled again.
+
+2. **A condition wait reports success after socket registration fails.**
+   With a socket event created before the socket was closed,
+   `pth_cond_await` returned `TRUE` with `errno == EBADF` and event
+   status `PTH_STATUS_FAILED`. In `pth_sync.c`, the function ignores
+   the failure returned by `pth_wait`. Preserve the registration error
+   through wait-queue cleanup and mutex reacquisition. Audit
+   `pth_mutex_acquire` and `pth_rwlock_acquire` too. Their extra-event
+   paths can replace the original error with `EINTR`.
+
+### Risks identified by inspection
+
+The following concerns need targeted tests. The review did not reproduce
+a lifetime failure or loss of Winsock error state.
+
+- **Queued wakeups.** In `pth_sched.c`, `pth_gsched_drain` writes through
+  the raw event pointer in a wake message. Resetting a static event on
+  reuse assumes the event is still alive. Audit whether a timeout,
+  cancellation or thread exit can free or reuse the event or its thread
+  control block before delivery. This code is shared with Unix.
+- **Backend failures.** In `pth_wepoll.c`, failed interest refresh,
+  permanent notification errors, notification EOF and failed
+  `epoll_wait` can terminate the process via `abort()`. Distinguish
+  recoverable failures and resource exhaustion from broken internal
+  invariants. Provide diagnostics for fatal failures.
+- **Error state across yields.** The fiber switch saves `errno` and
+  `GetLastError()`. Give several fibers distinct Winsock errors and
+  check `WSAGetLastError()` and `errno` after repeated switches.
+
+### Outstanding verification
+
+- **Socket scale and reuse.** Extend the 160-socket readiness test and
+  120-receiver workloads to thousands of idle sockets, deliberately sparse
+  handles and sustained close/reopen cycles. Combine cancellation, timeout
+  and managed close. The existing reuse test counts equal numeric handles
+  but can pass with zero matches. Add deterministic coverage for a ready
+  fiber resuming after its socket value has been recycled.
+- **Endurance.** In one 32-cycle lifecycle run, handles stayed at 53 and
+  private commit increased by 20 KiB. Add an opt-in run lasting several
+  minutes to track trends during repeated fiber creation and destruction,
+  socket registration and removal, worker expansion and shutdown.
+- **Contention and latency.** Measure Windows timer granularity and the
+  effect of `Sleep(1)` backoff. Extend `test_mutexcontend` to measure
+  throughput, CPU use and tail acquisition latency under oversubscription.
+  Investigate the 186 µs median remote message delivery time reported
+  above by separating loopback TCP, wepoll and scheduling costs before
+  changing the wakeup strategy.
+- **Compatibility and CI.** Verify a recent Visual Studio 2022 toolchain
+  with C11 threads, Windows 11, the hosted Debug/Release matrix in both
+  scheduler modes and consumption of each ZIP on a fresh Windows runner.
+
+The exclusions in section 1 remain intentional. Keep managed sockets
+bound to one scheduler. IOCP, ARM64 and 32-bit Windows remain outside
+the first release.
+
+### Proposed follow-up phases
+
+| Phase | Scope | Priority |
+| --- | --- | --- |
+| 7 | Correct disabled cancellation and registration error handling, with regression tests | High |
+| 8 | Audit cross-scheduler wakeup lifetimes and cancellation races | High |
+| 9 | Test socket scaling, resource exhaustion and endurance | Medium |
+| 10 | Measure contention, timer granularity and wake latency | Medium |
+| 11 | Verify compatibility, hosted CI and release documentation | Medium |
+
 ## References
 
 - [Microsoft: Fibers](https://learn.microsoft.com/en-us/windows/win32/procthread/fibers)
