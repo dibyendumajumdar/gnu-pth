@@ -1,6 +1,6 @@
 #include <pth.h>
 
-#if PTH_HAVE_POSIX || PTH_SYSCALL_SOFT || PTH_SYSCALL_HARD
+#if PTH_HAVE_POSIX
 #error Unexpected POSIX features on native Windows
 #endif
 

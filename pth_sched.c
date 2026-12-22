@@ -296,7 +296,7 @@ intern void pth_scheduler_kill(void)
 static void pth_gsched_notify(pth_gsched_t *g)
 {
 #if PTH_HAVE_POSIX
-    pth_sc(write)(g->sigpipe[1], "!", 1);
+    write(g->sigpipe[1], "!", 1);
 #elif defined(PTH_MP)
     pth_wepoll_notify(g);
 #endif
@@ -398,7 +398,7 @@ intern int pth_gsched_post_raise(pth_gsched_t *g, pth_t t, int sig)
         m->next = (pth_gmsg_t *)head;
     } while (!pth_atomic_ptr_cas(&g->inbox, head, m));
     if (g != pth_gsched_active)
-        pth_sc(write)(g->sigpipe[1], "!", 1);
+        write(g->sigpipe[1], "!", 1);
     return TRUE;
 }
 
@@ -581,7 +581,7 @@ intern void *pth_scheduler(void *dummy)
 #if PTH_HAVE_POSIX
     /* block all signals in the scheduler thread */
     sigfillset(&sigs);
-    pth_sc(sigprocmask)(SIG_SETMASK, &sigs, NULL);
+    sigprocmask(SIG_SETMASK, &sigs, NULL);
 #endif
 
     /* initialize the snapshot time for bootstrapping the loop */
@@ -940,7 +940,7 @@ intern void pth_sched_eventmanager_poll(pth_time_t *now, int dopoll)
     /* clear the signal pipe and drain the wakeup inbox first: an already
        delivered wakeup must prevent us from blocking in select(2) below
        (producers push their message before writing the pipe byte) */
-    while (pth_sc(read)(g->sigpipe[0], minibuf, sizeof(minibuf)) > 0) ;
+    while (read(g->sigpipe[0], minibuf, sizeof(minibuf)) > 0) ;
     if (pth_gsched_drain(g))
         dopoll = TRUE;
 
@@ -1133,7 +1133,7 @@ intern void pth_sched_eventmanager_poll(pth_time_t *now, int dopoll)
         /* allow some signals to be delivered: Either to our
            catching handler or directly to the configured
            handler for signals not catched by events */
-        pth_sc(sigprocmask)(SIG_SETMASK, &g->sigblock, &oss);
+        sigprocmask(SIG_SETMASK, &g->sigblock, &oss);
     }
 
     /* now do the polling for filedescriptor I/O and timers
@@ -1151,13 +1151,13 @@ intern void pth_sched_eventmanager_poll(pth_time_t *now, int dopoll)
         else
             ptimeout = -1;   /* block indefinitely */
         if (!(dopoll && npfd == 0))
-            while ((rc = pth_sc(poll)(pfd, npfd, ptimeout)) < 0
+            while ((rc = poll(pfd, npfd, ptimeout)) < 0
                    && errno == EINTR) ;
     }
 
     /* restore signal mask and actions and handle signals */
     if (g->id == 0) {
-        pth_sc(sigprocmask)(SIG_SETMASK, &oss, NULL);
+        sigprocmask(SIG_SETMASK, &oss, NULL);
         for (sig = 1; sig < PTH_NSIG; sig++)
             if (sigismember(&g->sigcatch, sig))
                 sigaction(sig, &osa[sig], NULL);
@@ -1823,7 +1823,7 @@ intern void pth_sched_eventmanager_evport(pth_time_t *now, int dopoll)
     /* clear the signal pipe and drain the wakeup inbox first: an already
        delivered wakeup must prevent us from blocking in select(2) below
        (producers push their message before writing the pipe byte) */
-    while (pth_sc(read)(g->sigpipe[0], minibuf, sizeof(minibuf)) > 0) ;
+    while (read(g->sigpipe[0], minibuf, sizeof(minibuf)) > 0) ;
     if (pth_gsched_drain(g))
         dopoll = TRUE;
 
@@ -2022,7 +2022,7 @@ intern void pth_sched_eventmanager_evport(pth_time_t *now, int dopoll)
         /* allow some signals to be delivered: Either to our
            catching handler or directly to the configured
            handler for signals not catched by events */
-        pth_sc(sigprocmask)(SIG_SETMASK, &g->sigblock, &oss);
+        sigprocmask(SIG_SETMASK, &g->sigblock, &oss);
     }
 
     /* now do the polling for filedescriptor I/O and timers
@@ -2048,7 +2048,7 @@ intern void pth_sched_eventmanager_evport(pth_time_t *now, int dopoll)
 
     /* restore signal mask and actions and handle signals */
     if (g->id == 0) {
-        pth_sc(sigprocmask)(SIG_SETMASK, &oss, NULL);
+        sigprocmask(SIG_SETMASK, &oss, NULL);
         for (sig = 1; sig < PTH_NSIG; sig++)
             if (sigismember(&g->sigcatch, sig))
                 sigaction(sig, &osa[sig], NULL);
@@ -2268,7 +2268,7 @@ intern void pth_sched_eventmanager_select(pth_time_t *now, int dopoll)
     /* clear the signal pipe and drain the wakeup inbox first: an already
        delivered wakeup must prevent us from blocking in select(2) below
        (producers push their message before writing the pipe byte) */
-    while (pth_sc(read)(g->sigpipe[0], minibuf, sizeof(minibuf)) > 0) ;
+    while (read(g->sigpipe[0], minibuf, sizeof(minibuf)) > 0) ;
     if (pth_gsched_drain(g))
         dopoll = TRUE;
 
@@ -2466,19 +2466,19 @@ intern void pth_sched_eventmanager_select(pth_time_t *now, int dopoll)
         /* allow some signals to be delivered: Either to our
            catching handler or directly to the configured
            handler for signals not catched by events */
-        pth_sc(sigprocmask)(SIG_SETMASK, &g->sigblock, &oss);
+        sigprocmask(SIG_SETMASK, &g->sigblock, &oss);
     }
 
     /* now do the polling for filedescriptor I/O and timers
        WHEN THE SCHEDULER SLEEPS AT ALL, THEN HERE!! */
     rc = -1;
     if (!(dopoll && fdmax == -1))
-        while ((rc = pth_sc(select)(fdmax+1, &rfds, &wfds, &efds, pdelay)) < 0
+        while ((rc = select(fdmax+1, &rfds, &wfds, &efds, pdelay)) < 0
                && errno == EINTR) ;
 
     /* restore signal mask and actions and handle signals */
     if (g->id == 0) {
-        pth_sc(sigprocmask)(SIG_SETMASK, &oss, NULL);
+        sigprocmask(SIG_SETMASK, &oss, NULL);
         for (sig = 1; sig < PTH_NSIG; sig++)
             if (sigismember(&g->sigcatch, sig))
                 sigaction(sig, &osa[sig], NULL);
@@ -2558,7 +2558,7 @@ intern void pth_sched_eventmanager_select(pth_time_t *now, int dopoll)
                             if (ev->ev_goal & PTH_UNTIL_FD_EXCEPTION)
                                 FD_SET(ev->ev_args.FD.fd, &efds);
                             pth_time_set(&delay, PTH_TIME_ZERO);
-                            while ((rc2 = pth_sc(select)(ev->ev_args.FD.fd+1, &rfds, &wfds, &efds, &delay)) < 0
+                            while ((rc2 = select(ev->ev_args.FD.fd+1, &rfds, &wfds, &efds, &delay)) < 0
                                    && errno == EINTR) ;
                             if (rc2 > 0) {
                                 /* cleanup afterwards for next iteration */
@@ -2614,7 +2614,7 @@ intern void pth_sched_eventmanager_select(pth_time_t *now, int dopoll)
                                 pefds = &tefds;
                             }
                             pth_time_set(&delay, PTH_TIME_ZERO);
-                            while ((rc2 = pth_sc(select)(ev->ev_args.SELECT.nfd+1, prfds, pwfds, pefds, &delay)) < 0
+                            while ((rc2 = select(ev->ev_args.SELECT.nfd+1, prfds, pwfds, pefds, &delay)) < 0
                                    && errno == EINTR) ;
                             if (rc2 < 0) {
                                 ev->ev_status = PTH_STATUS_FAILED;
@@ -2696,7 +2696,7 @@ intern void pth_sched_eventmanager_sighandler(int sig)
 
     /* write signal to signal pipe in order to awake the select() */
     c = (int)sig;
-    pth_sc(write)(g->sigpipe[1], &c, sizeof(char));
+    write(g->sigpipe[1], &c, sizeof(char));
     return;
 }
 #endif

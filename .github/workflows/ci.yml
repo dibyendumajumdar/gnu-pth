@@ -100,11 +100,11 @@ jobs:
           - name: "linux / MP + epoll"
             os: ubuntu-latest
             opts: "-DPTH_MP=ON -DPTH_SCHED_EPOLL=ON"
-          # Optimized builds turn on _FORTIFY_SOURCE, whose inline wrappers
-          # interact with the soft system call mapping in pth.h.
-          - name: "linux / MP + epoll + soft syscall mapping (Release)"
+          # The other jobs set no build type. An optimized build also turns
+          # on _FORTIFY_SOURCE and its inline libc wrappers.
+          - name: "linux / MP + epoll (Release)"
             os: ubuntu-latest
-            opts: "-DPTH_MP=ON -DPTH_SCHED_EPOLL=ON -DPTH_SYSCALL_SOFT=ON -DCMAKE_BUILD_TYPE=Release"
+            opts: "-DPTH_MP=ON -DPTH_SCHED_EPOLL=ON -DCMAKE_BUILD_TYPE=Release"
           - name: "linux / MP + Boost.Context (bctx)"
             os: ubuntu-latest
             opts: "-DPTH_MP=ON -DPTH_SCHED_POLL=ON -DPTH_SCHED_EPOLL=OFF -DPTH_MCTX_MTH=bctx"

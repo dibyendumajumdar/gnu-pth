@@ -444,7 +444,7 @@ mutex fairness mode; `pthread.c` emulation layer mapping to `pth_spawn_on` round
    refactor makes remaining globals conspicuous.
 3. **Struct/ABI change** of public sync types — clients must recompile; `PTH_MUTEX_INIT`
    et al. change. Bump `PTH_VERSION` major.
-4. **Syscall-wrapping (`pth_syscall.c`)** — soft wrappers route through TLS to the right
+4. **Syscall-wrapping (`pth_syscall.c`, since removed)** — soft wrappers route through TLS to the right
    scheduler automatically, but calls from non-Pth OS threads must fall through to the
    real syscall (check `pth_gsched_self() == NULL`).
 5. **`select()` fd limits per scheduler** — unchanged from stock Pth, but now
@@ -1473,7 +1473,8 @@ deserves.
   approach is an `mmap` region with a `PROT_NONE` guard page so an overflow
   *faults* immediately (and never corrupts the heap). Especially relevant now
   that stacks are shared-process resources under MP.
-* **The soft/hard syscall mapping.** `pth_syscall.c` `#define read
+* **The soft/hard syscall mapping (since removed, along with the pthreads
+  emulation).** `pth_syscall.c` `#define read
   __pth_sys_read` etc., interposing on libc syscalls, plus a "hard" mode that
   issues raw `syscall()` numbers. This machinery -- and the global symbol
   interposition it implies -- is fragile against modern libc (cancellation
@@ -1571,7 +1572,8 @@ rescheduled).
 Both are portable (Linux/FreeBSD/macOS). Crucially, **every back-off step must be
 an OS-level action, never a Pth cooperative yield/sleep** -- otherwise a contended
 *internal* lock could re-enter the scheduler from inside lock acquisition. That is
-a real hazard here because Pth interposes on the obvious primitives: the
+a real hazard here because Pth interposed on the obvious primitives (both
+mechanisms named next have since been removed, but the rule stands): the
 hard-syscall layer wraps `nanosleep` (-> `pth_nanosleep` -> `pth_wait`), and the
 pthreads-emulation header macro-rewrites `sched_yield` to the cooperative
 `pthread_yield_np` (and `pthread.c` includes that header *before* `pth_p.h`, so

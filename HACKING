@@ -128,7 +128,6 @@
   pth_sched.c ........... Pth module source: scheduler
   pth_string.c .......... Pth module source: string functions
   pth_sync.c ............ Pth module source: synchronizations objects
-  pth_syscall.c ......... Pth module source: hard system call support
   pth_tcb.c ............. Pth module source: thread control block
   pth_time.c ............ Pth module source: time handling
   pth_util.c ............ Pth module source: utility functions

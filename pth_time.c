@@ -50,7 +50,7 @@ intern void pth_time_usleep(unsigned long usec)
     struct timeval timeout;
     timeout.tv_sec  = usec / 1000000;
     timeout.tv_usec = usec - (1000000 * timeout.tv_sec);
-    while (pth_sc(select)(1, NULL, NULL, NULL, &timeout) < 0 && errno == EINTR) ;
+    while (select(1, NULL, NULL, NULL, &timeout) < 0 && errno == EINTR) ;
 #endif
     return;
 }

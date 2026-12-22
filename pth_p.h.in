@@ -60,9 +60,7 @@
 #undef  _PTH_VERS_C_AS_HEADER_
 
 /* public API headers */
-#define _PTH_PRIVATE
 #include "pth.h"
-#undef _PTH_PRIVATE
 
 /* autoconf defines and macros */
 #include "pth_acdef.h"
@@ -80,9 +78,6 @@
 #endif
 #ifdef HAVE_NET_ERRNO_H
 #include <net/errno.h>
-#endif
-#ifdef HAVE_DLFCN_H
-#include <dlfcn.h>
 #endif
 
 /* dmalloc support */

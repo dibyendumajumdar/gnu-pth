@@ -47,14 +47,6 @@
       Build with Pth's internal debugging output. Only interesting for
       developers.
 
-  PTH_SYSCALL_SOFT=ON|OFF (default=OFF)
-      Enable the soft system call mapping (pth_read() etc. as macros over
-      the real calls) in pth.h.
-
-  PTH_SYSCALL_HARD=ON|OFF (default=OFF)
-      Enable the hard system call mapping in pth_syscall.c, i.e. libpth
-      exports wrapper symbols for read(2), write(2), etc.
-
   PTH_SCHED_POLL=ON|OFF (default=ON)
       Use poll(2) instead of select(2) in the scheduler core (removes the
       FD_SETSIZE ceiling).
@@ -78,10 +70,6 @@
       mcsc .... makecontext(2)/swapcontext(2) (SVR4/SUSv2 ucontext)
       bctx .... Boost.Context fcontext (vendored assembly); required on
                 macOS/Apple Silicon, selectable on any target.
-
-  PTH_SYSCALL_LIBS=PATH[:PATH...]                      [EXPERTS ONLY]
-      Colon-separated libc paths to search when resolving the real
-      system calls for PTH_SYSCALL_HARD.
 
   Compiler Flags
   --------------

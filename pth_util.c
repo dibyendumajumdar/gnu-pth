@@ -31,9 +31,8 @@
 #include <sched.h>
 /*
  * Real-OS thread yield used by the spin-wait back-off in pth_atomic.h.  Defined
- * out of line, in a translation unit where no macro renames sched_yield and
- * the hard-syscall nanosleep wrapper is not involved, so a contended internal
- * spinlock can never re-enter the Pth cooperative scheduler.
+ * out of line so that it is always the OS call: a contended internal
+ * spinlock must never re-enter the Pth cooperative scheduler.
  */
 void pth_spin_yield(void)
 {
@@ -67,14 +66,14 @@ intern int pth_util_sigdelete(int sig)
     /* block signal and remember old mask */
     sigemptyset(&ss);
     sigaddset(&ss, sig);
-    pth_sc(sigprocmask)(SIG_BLOCK, &ss, &oss);
+    sigprocmask(SIG_BLOCK, &ss, &oss);
 
     /* set signal action to our dummy handler */
     sa.sa_handler = pth_util_sigdelete_sighandler;
     sigfillset(&sa.sa_mask);
     sa.sa_flags = 0;
     if (sigaction(sig, &sa, &osa) != 0) {
-        pth_sc(sigprocmask)(SIG_SETMASK, &oss, NULL);
+        sigprocmask(SIG_SETMASK, &oss, NULL);
         return FALSE;
     }
 
@@ -85,7 +84,7 @@ intern int pth_util_sigdelete(int sig)
 
     /* restore signal mask and handler */
     sigaction(sig, &osa, NULL);
-    pth_sc(sigprocmask)(SIG_SETMASK, &oss, NULL);
+    sigprocmask(SIG_SETMASK, &oss, NULL);
     return TRUE;
 }
 

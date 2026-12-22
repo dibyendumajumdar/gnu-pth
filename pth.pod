@@ -2492,51 +2492,22 @@ As you can see, B<autoconf> now automatically configures the local
 (stripped down) copy of B<Pth> in the subdirectory C<pth/> and the
 C<Makefile> automatically builds the subdirectory, too.
 
-=head1 SYSTEM CALL WRAPPER FACILITY
+=head1 SYSTEM CALLS
 
-B<Pth> per default uses an explicit API, including the system calls. For
-instance you've to explicitly use pth_read(3) when you need a thread-aware
-read(3) and cannot expect that by just calling read(3) only the current thread
-is blocked. Instead with the standard read(3) call the whole process will be
-blocked. But because for some applications (mainly those consisting of lots of
-third-party stuff) this can be inconvenient.  Here it's required that a call
-to read(3) `magically' means pth_read(3). The problem here is that such
-magic B<Pth> cannot provide per default because it's not really portable.
-Nevertheless B<Pth> provides a two step approach to solve this problem:
+B<Pth> uses an explicit API, including for system calls. You have to call
+pth_read(3) when you need a thread-aware read(2): with the standard read(2)
+the whole scheduler, and every thread on it, is blocked until the call
+returns. The same holds for the other blocking calls that have a C<pth_>
+counterpart, and for library code that calls them internally, including the
+vendor's B<stdio>.
 
-=head2 Soft System Call Mapping
-
-This variant is available on all platforms and can I<always> be enabled by
-building B<Pth> with C<--enable-syscall-soft>. This then triggers some
-C<#define>'s in the C<pth.h> header which map for instance read(3) to
-pth_read(3), etc. Currently the following functions are mapped: fork(2),
-nanosleep(3), usleep(3), sleep(3), sigwait(3), waitpid(2), system(3),
-select(2), poll(2), connect(2), accept(2), read(2), write(2), recv(2),
-send(2), recvfrom(2), sendto(2).
-
-The drawback of this approach is just that really all source files
-of the application where these function calls occur have to include
-C<pth.h>, of course. And this also means that existing libraries,
-including the vendor's B<stdio>, usually will still block the whole
-process if one of its I/O functions block.
-
-=head2 Hard System Call Mapping
-
-This variant is available only on those platforms where the syscall(2)
-function exists and there it can be enabled by building B<Pth> with
-C<--enable-syscall-hard>. This then builds wrapper functions (for instances
-read(3)) into the B<Pth> library which internally call the real B<Pth>
-replacement functions (pth_read(3)). Currently the following functions
-are mapped: fork(2), nanosleep(3), usleep(3), sleep(3), waitpid(2),
-system(3), select(2), poll(2), connect(2), accept(2), read(2), write(2).
-
-The drawback of this approach is that it depends on syscall(2) interface
-and prototype conflicts can occur while building the wrapper functions
-due to different function signatures in the vendor C header files.
-But the advantage of this mapping variant is that the source files of
-the application where these function calls occur have not to include
-C<pth.h> and that existing libraries, including the vendor's B<stdio>,
-magically become thread-aware (and then block only the current thread).
+Earlier versions offered two ways to redirect the standard calls: a I<soft
+system call mapping> (C<#define>'s in C<pth.h> such as C<read> to
+C<pth_read>) and a I<hard system call mapping> (wrapper functions named
+read(2) etc. built into the library). Both have been removed, together with
+the C<PTH_SYSCALL_SOFT> and C<PTH_SYSCALL_HARD> macros. An application that
+relied on the soft mapping can define the same macros itself, after
+including the system headers.
 
 =head1 IMPLEMENTATION NOTES
 

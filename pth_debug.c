@@ -76,7 +76,7 @@ intern void pth_debug(const char *file, int line, int argc, const char *fmt, ...
         n = strlen(str);
         str[n++] = '\n';
 #if PTH_HAVE_POSIX
-        pth_sc(write)(STDERR_FILENO, str, n);
+        write(STDERR_FILENO, str, n);
 #else
         fwrite(str, 1, n, stderr);
 #endif

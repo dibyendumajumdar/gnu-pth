@@ -69,10 +69,7 @@ int pth_init(void)
 
     pth_debug1("pth_init: enter");
 
-    /* initialize syscall wrapping */
-#if PTH_HAVE_POSIX
-    pth_syscall_init();
-#else
+#if !PTH_HAVE_POSIX
     if (!pth_fiber_enter()) {
         pth_initialized = FALSE;
         return FALSE;
@@ -81,9 +78,7 @@ int pth_init(void)
 
     /* initialize the scheduler */
     if (!pth_scheduler_init()) {
-#if PTH_HAVE_POSIX
-        pth_shield { pth_syscall_kill(); }
-#else
+#if !PTH_HAVE_POSIX
         pth_fiber_leave();
         pth_initialized = FALSE;
 #endif
@@ -147,9 +142,7 @@ fail:
             pth_attr_destroy(t_attr);
         pth_scheduler_kill();
         pth_tcb_free(pth_sched);
-#if PTH_HAVE_POSIX
-        pth_syscall_kill();
-#else
+#if !PTH_HAVE_POSIX
         pth_fiber_leave();
 #endif
         pth_initialized = FALSE;
@@ -176,9 +169,7 @@ int pth_kill(void)
     pth_initialized = FALSE;
     pth_tcb_free(pth_sched);
     pth_tcb_free(pth_main);
-#if PTH_HAVE_POSIX
-    pth_syscall_kill();
-#else
+#if !PTH_HAVE_POSIX
     pth_fiber_leave();
 #endif
 #ifdef PTH_EX

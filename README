@@ -75,9 +75,12 @@
   -DPTH_SCHED_EPOLL / -DPTH_SCHED_KQUEUE (native readiness backend;
   default per platform) and -DPTH_MCTX_MTH=mcsc|bctx.
 
-  The POSIX pthreads emulation library of upstream Pth (libpthread on
-  top of Pth, -DPTH_BUILD_PTHREAD) has been removed. Its last state is
-  kept on the pthread_emulation branch.
+  Removed from upstream Pth: the POSIX pthreads emulation library
+  (libpthread on top of Pth, -DPTH_BUILD_PTHREAD) and the soft and hard
+  system call mappings (-DPTH_SYSCALL_SOFT, -DPTH_SYSCALL_HARD), which
+  redirected plain read(2), write(2) and similar calls to their pth_
+  counterparts. Call the pth_ functions directly. The last state of all
+  three is kept on the pthread_emulation branch.
 
   DOCUMENTATION
 

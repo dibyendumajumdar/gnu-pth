@@ -135,10 +135,10 @@ int pth_sigmask(int how, const sigset_t *set, sigset_t *oset)
 
     /* change the explicitly remembered signal mask copy for the scheduler */
     if (set != NULL)
-        pth_sc(sigprocmask)(how, &(pth_current->mctx.sigs), NULL);
+        sigprocmask(how, &(pth_current->mctx.sigs), NULL);
 
     /* change the real (per-thread saved/restored) signal mask */
-    rv = pth_sc(sigprocmask)(how, set, oset);
+    rv = sigprocmask(how, set, oset);
 
     return rv;
 }
@@ -198,7 +198,7 @@ pid_t pth_waitpid(pid_t wpid, int *status, int options)
 
     for (;;) {
         /* do a non-blocking poll for the pid */
-        while (   (pid = pth_sc(waitpid)(wpid, status, options|WNOHANG)) < 0
+        while (   (pid = waitpid(wpid, status, options|WNOHANG)) < 0
                && errno == EINTR) ;
 
         /* if pid was found or caller requested a polling return immediately */
@@ -241,7 +241,7 @@ int pth_system(const char *cmd)
     /* block SIGCHLD signal */
     sigemptyset(&ss_block);
     sigaddset(&ss_block, SIGCHLD);
-    pth_sc(sigprocmask)(SIG_BLOCK, &ss_block, &ss_old);
+    sigprocmask(SIG_BLOCK, &ss_block, &ss_old);
 
     /* fork the current process */
     pstat = -1;
@@ -253,7 +253,7 @@ int pth_system(const char *cmd)
             /* restore original signal dispositions and execute the command */
             sigaction(SIGINT,  &sa_int,  NULL);
             sigaction(SIGQUIT, &sa_quit, NULL);
-            pth_sc(sigprocmask)(SIG_SETMASK, &ss_old, NULL);
+            sigprocmask(SIG_SETMASK, &ss_old, NULL);
 
             /* stop the Pth scheduling */
             pth_scheduler_kill();
@@ -273,7 +273,7 @@ int pth_system(const char *cmd)
     /* restore original signal dispositions and execute the command */
     sigaction(SIGINT,  &sa_int,  NULL);
     sigaction(SIGQUIT, &sa_quit, NULL);
-    pth_sc(sigprocmask)(SIG_SETMASK, &ss_old, NULL);
+    sigprocmask(SIG_SETMASK, &ss_old, NULL);
 
     /* return error or child process result code */
     return (pid == -1 ? -1 : pstat);
@@ -320,7 +320,7 @@ int pth_select_ev(int nfd, fd_set *rfds, fd_set *wfds,
     if (nfd == 0 && rfds == NULL && wfds == NULL && efds == NULL && timeout != NULL) {
         if (timeout->tv_sec == 0 && timeout->tv_usec <= 10000 /* 1/100 second */) {
             /* very small delays are acceptable to be performed directly */
-            while (   pth_sc(select)(0, NULL, NULL, NULL, timeout) < 0
+            while (   select(0, NULL, NULL, NULL, timeout) < 0
                    && errno == EINTR) ;
         }
         else {
@@ -365,7 +365,7 @@ int pth_select_ev(int nfd, fd_set *rfds, fd_set *wfds,
         memcpy(&espare, efds, sizeof(fd_set));
         etmp = &espare;
     }
-    while ((rc = pth_sc(select)(nfd, rtmp, wtmp, etmp, &delay)) < 0
+    while ((rc = select(nfd, rtmp, wtmp, etmp, &delay)) < 0
            && errno == EINTR)
         ;
     if (rc < 0)
@@ -445,14 +445,14 @@ int pth_pselect(int nfds, fd_set *rfds, fd_set *wfds, fd_set *efds,
 
     /* optionally set signal mask */
     if (mask != NULL)
-        if (pth_sc(sigprocmask)(SIG_SETMASK, mask, &omask) < 0)
+        if (sigprocmask(SIG_SETMASK, mask, &omask) < 0)
             return pth_error(-1, errno);
 
     rv = pth_select(nfds, rfds, wfds, efds, tvp);
 
     /* optionally set signal mask */
     if (mask != NULL)
-        pth_shield { pth_sc(sigprocmask)(SIG_SETMASK, &omask, NULL); }
+        pth_shield { sigprocmask(SIG_SETMASK, &omask, NULL); }
 
     return rv;
 }
@@ -617,7 +617,7 @@ int pth_connect_ev(int s, const struct sockaddr *addr, socklen_t addrlen, pth_ev
         return pth_error(-1, EBADF);
 
     /* try to connect */
-    while (   (rv = pth_sc(connect)(s, (struct sockaddr *)addr, addrlen)) == -1
+    while (   (rv = connect(s, (struct sockaddr *)addr, addrlen)) == -1
            && errno == EINTR)
         ;
 
@@ -675,7 +675,7 @@ int pth_accept_ev(int s, struct sockaddr *addr, socklen_t *addrlen, pth_event_t 
 
     /* poll socket via accept */
     ev = NULL;
-    while ((rv = pth_sc(accept)(s, addr, addrlen)) == -1
+    while ((rv = accept(s, addr, addrlen)) == -1
            && (errno == EAGAIN || errno == EWOULDBLOCK)
            && fdmode != PTH_FDMODE_NONBLOCK) {
         /* do lazy event allocation */
@@ -748,14 +748,14 @@ ssize_t pth_read_ev(int fd, void *buf, size_t nbytes, pth_event_t ev_extra)
         {
             struct pollfd _pfd;
             _pfd.fd = fd; _pfd.events = POLLIN; _pfd.revents = 0;
-            while ((n = pth_sc(poll)(&_pfd, 1, 0)) < 0 && errno == EINTR) ;
+            while ((n = poll(&_pfd, 1, 0)) < 0 && errno == EINTR) ;
         }
 #else
         FD_ZERO(&fds);
         FD_SET(fd, &fds);
         delay.tv_sec  = 0;
         delay.tv_usec = 0;
-        while ((n = pth_sc(select)(fd+1, &fds, NULL, NULL, &delay)) < 0
+        while ((n = select(fd+1, &fds, NULL, NULL, &delay)) < 0
                && errno == EINTR) ;
 #endif
         if (n < 0 && (errno == EINVAL || errno == EBADF))
@@ -781,7 +781,7 @@ ssize_t pth_read_ev(int fd, void *buf, size_t nbytes, pth_event_t ev_extra)
        above by polling that the next read(2) call will not block.  But keep
        in mind, that only 1 next read(2) call is guarrantied to not block
        (except for the EINTR situation). */
-    while ((n = pth_sc(read)(fd, buf, nbytes)) < 0
+    while ((n = read(fd, buf, nbytes)) < 0
            && errno == EINTR) ;
 
     pth_debug2("pth_read_ev: leave to thread \"%s\"", pth_current->name);
@@ -830,14 +830,14 @@ ssize_t pth_write_ev(int fd, const void *buf, size_t nbytes, pth_event_t ev_extr
         {
             struct pollfd _pfd;
             _pfd.fd = fd; _pfd.events = POLLOUT; _pfd.revents = 0;
-            while ((n = pth_sc(poll)(&_pfd, 1, 0)) < 0 && errno == EINTR) ;
+            while ((n = poll(&_pfd, 1, 0)) < 0 && errno == EINTR) ;
         }
 #else
         FD_ZERO(&fds);
         FD_SET(fd, &fds);
         delay.tv_sec  = 0;
         delay.tv_usec = 0;
-        while ((n = pth_sc(select)(fd+1, NULL, &fds, NULL, &delay)) < 0
+        while ((n = select(fd+1, NULL, &fds, NULL, &delay)) < 0
                && errno == EINTR) ;
 #endif
         if (n < 0 && (errno == EINVAL || errno == EBADF))
@@ -862,7 +862,7 @@ ssize_t pth_write_ev(int fd, const void *buf, size_t nbytes, pth_event_t ev_extr
             }
 
             /* now perform the actual write operation */
-            while ((s = pth_sc(write)(fd, buf, nbytes)) < 0
+            while ((s = write(fd, buf, nbytes)) < 0
                    && errno == EINTR) ;
             if (s > 0)
                 rv += s;
@@ -887,7 +887,7 @@ ssize_t pth_write_ev(int fd, const void *buf, size_t nbytes, pth_event_t ev_extr
     }
     else {
         /* just perform the actual write operation */
-        while ((rv = pth_sc(write)(fd, buf, nbytes)) < 0
+        while ((rv = write(fd, buf, nbytes)) < 0
                && errno == EINTR) ;
     }
 
@@ -938,14 +938,14 @@ ssize_t pth_readv_ev(int fd, const struct iovec *iov, int iovcnt, pth_event_t ev
         {
             struct pollfd _pfd;
             _pfd.fd = fd; _pfd.events = POLLIN; _pfd.revents = 0;
-            while ((n = pth_sc(poll)(&_pfd, 1, 0)) < 0 && errno == EINTR) ;
+            while ((n = poll(&_pfd, 1, 0)) < 0 && errno == EINTR) ;
         }
 #else
         FD_ZERO(&fds);
         FD_SET(fd, &fds);
         delay.tv_sec  = 0;
         delay.tv_usec = 0;
-        while ((n = pth_sc(select)(fd+1, &fds, NULL, NULL, &delay)) < 0
+        while ((n = select(fd+1, &fds, NULL, NULL, &delay)) < 0
                && errno == EINTR) ;
 #endif
 
@@ -973,7 +973,7 @@ ssize_t pth_readv_ev(int fd, const struct iovec *iov, int iovcnt, pth_event_t ev
     while ((n = pth_readv_faked(fd, iov, iovcnt)) < 0
            && errno == EINTR) ;
 #else
-    while ((n = pth_sc(readv)(fd, iov, iovcnt)) < 0
+    while ((n = readv(fd, iov, iovcnt)) < 0
            && errno == EINTR) ;
 #endif
 
@@ -1003,7 +1003,7 @@ intern ssize_t pth_readv_faked(int fd, const struct iovec *iov, int iovcnt)
         return (ssize_t)(-1);
 
     /* read data into temporary buffer (caller guarrantied us to not block) */
-    rv = pth_sc(read)(fd, buffer, bytes);
+    rv = read(fd, buffer, bytes);
 
     /* scatter read data into callers vector */
     if (rv > 0) {
@@ -1092,14 +1092,14 @@ ssize_t pth_writev_ev(int fd, const struct iovec *iov, int iovcnt, pth_event_t e
         {
             struct pollfd _pfd;
             _pfd.fd = fd; _pfd.events = POLLOUT; _pfd.revents = 0;
-            while ((n = pth_sc(poll)(&_pfd, 1, 0)) < 0 && errno == EINTR) ;
+            while ((n = poll(&_pfd, 1, 0)) < 0 && errno == EINTR) ;
         }
 #else
         FD_ZERO(&fds);
         FD_SET(fd, &fds);
         delay.tv_sec  = 0;
         delay.tv_usec = 0;
-        while ((n = pth_sc(select)(fd+1, NULL, &fds, NULL, &delay)) < 0
+        while ((n = select(fd+1, NULL, &fds, NULL, &delay)) < 0
                && errno == EINTR) ;
 #endif
 
@@ -1127,7 +1127,7 @@ ssize_t pth_writev_ev(int fd, const struct iovec *iov, int iovcnt, pth_event_t e
             while ((s = pth_writev_faked(fd, liov, liovcnt)) < 0
                    && errno == EINTR) ;
 #else
-            while ((s = pth_sc(writev)(fd, liov, liovcnt)) < 0
+            while ((s = writev(fd, liov, liovcnt)) < 0
                    && errno == EINTR) ;
 #endif
             if (s > 0)
@@ -1161,7 +1161,7 @@ ssize_t pth_writev_ev(int fd, const struct iovec *iov, int iovcnt, pth_event_t e
         while ((rv = pth_writev_faked(fd, iov, iovcnt)) < 0
                && errno == EINTR) ;
 #else
-        while ((rv = pth_sc(writev)(fd, iov, iovcnt)) < 0
+        while ((rv = writev(fd, iov, iovcnt)) < 0
                && errno == EINTR) ;
 #endif
     }
@@ -1259,7 +1259,7 @@ intern ssize_t pth_writev_faked(int fd, const struct iovec *iov, int iovcnt)
     }
 
     /* write continuous chunck of data (caller guarrantied us to not block) */
-    rv = pth_sc(write)(fd, buffer, bytes);
+    rv = write(fd, buffer, bytes);
 
     /* remove the temporary buffer */
     pth_shield { free(buffer); }
@@ -1387,14 +1387,14 @@ ssize_t pth_recvfrom_ev(int fd, void *buf, size_t nbytes, int flags, struct sock
         {
             struct pollfd _pfd;
             _pfd.fd = fd; _pfd.events = POLLIN; _pfd.revents = 0;
-            while ((n = pth_sc(poll)(&_pfd, 1, 0)) < 0 && errno == EINTR) ;
+            while ((n = poll(&_pfd, 1, 0)) < 0 && errno == EINTR) ;
         }
 #else
         FD_ZERO(&fds);
         FD_SET(fd, &fds);
         delay.tv_sec  = 0;
         delay.tv_usec = 0;
-        while ((n = pth_sc(select)(fd+1, &fds, NULL, NULL, &delay)) < 0
+        while ((n = select(fd+1, &fds, NULL, NULL, &delay)) < 0
                && errno == EINTR) ;
 #endif
         if (n < 0 && (errno == EINVAL || errno == EBADF))
@@ -1420,7 +1420,7 @@ ssize_t pth_recvfrom_ev(int fd, void *buf, size_t nbytes, int flags, struct sock
        above by polling that the next recvfrom(2) call will not block.  But keep
        in mind, that only 1 next recvfrom(2) call is guarrantied to not block
        (except for the EINTR situation). */
-    while ((n = pth_sc(recvfrom)(fd, buf, nbytes, flags, from, fromlen)) < 0
+    while ((n = recvfrom(fd, buf, nbytes, flags, from, fromlen)) < 0
            && errno == EINTR) ;
 
     pth_debug2("pth_recvfrom_ev: leave to thread \"%s\"", pth_current->name);
@@ -1485,14 +1485,14 @@ ssize_t pth_sendto_ev(int fd, const void *buf, size_t nbytes, int flags, const s
         {
             struct pollfd _pfd;
             _pfd.fd = fd; _pfd.events = POLLOUT; _pfd.revents = 0;
-            while ((n = pth_sc(poll)(&_pfd, 1, 0)) < 0 && errno == EINTR) ;
+            while ((n = poll(&_pfd, 1, 0)) < 0 && errno == EINTR) ;
         }
 #else
         FD_ZERO(&fds);
         FD_SET(fd, &fds);
         delay.tv_sec  = 0;
         delay.tv_usec = 0;
-        while ((n = pth_sc(select)(fd+1, NULL, &fds, NULL, &delay)) < 0
+        while ((n = select(fd+1, NULL, &fds, NULL, &delay)) < 0
                && errno == EINTR) ;
 #endif
         if (n < 0 && (errno == EINVAL || errno == EBADF))
@@ -1517,7 +1517,7 @@ ssize_t pth_sendto_ev(int fd, const void *buf, size_t nbytes, int flags, const s
             }
 
             /* now perform the actual send operation */
-            while ((s = pth_sc(sendto)(fd, buf, nbytes, flags, to, tolen)) < 0
+            while ((s = sendto(fd, buf, nbytes, flags, to, tolen)) < 0
                    && errno == EINTR) ;
             if (s > 0)
                 rv += s;
@@ -1542,7 +1542,7 @@ ssize_t pth_sendto_ev(int fd, const void *buf, size_t nbytes, int flags, const s
     }
     else {
         /* just perform the actual send operation */
-        while ((rv = pth_sc(sendto)(fd, buf, nbytes, flags, to, tolen)) < 0
+        while ((rv = sendto(fd, buf, nbytes, flags, to, tolen)) < 0
                && errno == EINTR) ;
     }
 

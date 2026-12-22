@@ -71,7 +71,7 @@ pid_t pth_fork(void)
             pth_atfork_list[i].prepare(pth_atfork_list[i].arg);
 
     /* fork the process */
-    if ((pid = pth_sc(fork)()) == -1)
+    if ((pid = fork()) == -1)
         return FALSE;
 
     /* handle parent and child contexts */

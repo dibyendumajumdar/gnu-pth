@@ -16,8 +16,6 @@ project(pth VERSION ${PTH_VERSION_SHORT} LANGUAGES C)
 # -- options -----------------------------------------------------------------
 option(PTH_BUILD_TESTS   "Build test programs"                        ON)
 option(PTH_DEBUG         "Enable Pth debugging"                       OFF)
-option(PTH_SYSCALL_SOFT  "Enable soft system call mapping"            OFF)
-option(PTH_SYSCALL_HARD  "Enable hard system call mapping"            OFF)
 
 option(PTH_COND_LEGACY_YIELD "Retain the original eager same-scheduler yield in pth_cond_notify" OFF)
 if(WIN32 AND NOT CYGWIN)
@@ -52,7 +50,7 @@ file(MAKE_DIRECTORY "${GEN}")
 
 # pth_p.h inputs (extracts `#if cpp` sections of the sources)
 set(PTH_HSRCS
-    pth_compat.c pth_debug.c pth_syscall.c pth_errno.c pth_ring.c pth_mctx.c
+    pth_compat.c pth_debug.c pth_errno.c pth_ring.c pth_mctx.c
     pth_uctx.c pth_clean.c pth_time.c pth_tcb.c pth_util.c pth_pqueue.c
     pth_event.c pth_sched.c pth_data.c pth_msg.c pth_cancel.c pth_sync.c
     pth_attr.c pth_lib.c pth_fork.c pth_high.c pth_ext.c pth_string.c)
@@ -80,10 +78,10 @@ include(CheckCSourceCompiles)
 
 # -- header checks -----------------------------------------------------------
 foreach(hdr
-    dlfcn.h errno.h fcntl.h inttypes.h memory.h net/errno.h paths.h
+    errno.h fcntl.h inttypes.h memory.h net/errno.h paths.h
     pthread.h setjmp.h signal.h stdarg.h stdint.h stdio.h stdlib.h
-    strings.h string.h sys/resource.h sys/select.h sys/socketcall.h
-    sys/socket.h sys/stat.h sys/syscall.h sys/time.h sys/types.h
+    strings.h string.h sys/resource.h sys/select.h
+    sys/socket.h sys/stat.h sys/time.h sys/types.h
     sys/uio.h sys/wait.h unistd.h ucontext.h)
     string(TOUPPER "${hdr}" _var)
     string(REGEX REPLACE "[/.]" "_" _var "${_var}")
@@ -106,7 +104,7 @@ foreach(fn
     poll readv writev usleep strerror
     makecontext swapcontext getcontext setcontext
     sigsetjmp siglongjmp setjmp longjmp _setjmp _longjmp
-    sigaltstack sigstack syscall dlopen dlsym dlclose)
+    sigaltstack sigstack)
     string(TOUPPER "${fn}" _var)
     check_function_exists("${fn}" "HAVE_${_var}")
 endforeach()
@@ -134,10 +132,6 @@ endif()
 
 # -- library checks ----------------------------------------------------------
 set(PTH_EXTRA_LIBS "")
-check_library_exists(dl dlsym "" HAVE_LIBDL)
-if(HAVE_LIBDL)
-    list(APPEND PTH_EXTRA_LIBS dl)
-endif()
 check_library_exists(nsl gethostname "" HAVE_LIBNSL)
 if(HAVE_LIBNSL)
     list(APPEND PTH_EXTRA_LIBS nsl)
@@ -196,8 +190,6 @@ check_c_source_compiles("
 
 # -- preprocessor define checks ----------------------------------------------
 check_symbol_exists(POLLIN    poll.h        HAVE_POLLIN)
-check_symbol_exists(RTLD_NEXT dlfcn.h       HAVE_RTLD_NEXT)
-check_symbol_exists(SYS_read  sys/syscall.h HAVE_SYS_READ)
 
 # -- fake poll(2) / readv(2)+writev(2) ---------------------------------------
 if(HAVE_POLL AND HAVE_POLLIN)
@@ -377,19 +369,6 @@ endif()
 
 set(PTH_EXT_SFIO 0)   # Sfio/OSSP-ex/Dmalloc integration not supported by CMake build
 
-if(PTH_SYSCALL_SOFT)
-    set(PTH_SYSCALL_SOFT 1)
-else()
-    set(PTH_SYSCALL_SOFT 0)
-endif()
-if(PTH_SYSCALL_HARD AND HAVE_SYSCALL AND HAVE_SYS_SYSCALL_H AND HAVE_SYS_READ)
-    set(PTH_SYSCALL_HARD 1)
-else()
-    set(PTH_SYSCALL_HARD 0)
-endif()
-
-set(PTH_SYSCALL_LIBS "" CACHE STRING "Colon-separated libc paths for hard syscall mapping")
-
 # -- generate headers -----------------------------------------------------------
 
 # pth_acdef.h (autoheader equivalent)
@@ -420,7 +399,7 @@ set(PTH_SOURCES
     pth_debug.c pth_ring.c pth_pqueue.c pth_time.c pth_errno.c pth_mctx.c
     pth_uctx.c pth_tcb.c pth_sched.c pth_attr.c pth_lib.c pth_event.c
     pth_data.c pth_clean.c pth_cancel.c pth_msg.c pth_sync.c pth_fork.c
-    pth_util.c pth_high.c pth_syscall.c pth_ext.c pth_compat.c pth_string.c)
+    pth_util.c pth_high.c pth_ext.c pth_compat.c pth_string.c)
 
 add_library(pth ${PTH_SOURCES} ${_bctx_srcs})
 add_dependencies(pth pth_p_h)

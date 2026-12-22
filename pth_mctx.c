@@ -206,7 +206,7 @@ intern void pth_mctx_switch_bctx(pth_mctx_t *old, pth_mctx_t *new)
     old->error = errno;
     /* install the incoming context's real signal mask, saving ours (one
        syscall), exactly as swapcontext(2) would */
-    pth_sc(sigprocmask)(SIG_SETMASK, &new->sysmask, &old->sysmask);
+    sigprocmask(SIG_SETMASK, &new->sysmask, &old->sysmask);
     pth_bctx_self = new;
     tr = jump_fcontext(new->fc, old);           /* -> new; resume here later */
     ((pth_mctx_t *)tr.data)->fc = tr.fctx;      /* record resumer's suspension */
@@ -217,7 +217,7 @@ intern void pth_mctx_restore_bctx(pth_mctx_t *mctx)
 {
     /* jump to mctx and do not return here; the discarded continuation lands
        in the per-thread trash mctx */
-    pth_sc(sigprocmask)(SIG_SETMASK, &mctx->sysmask, NULL);
+    sigprocmask(SIG_SETMASK, &mctx->sysmask, NULL);
     errno = mctx->error;             /* restore target's errno (mcsc parity) */
     pth_bctx_self = mctx;
     (void)jump_fcontext(mctx->fc, &pth_bctx_trash);
@@ -235,7 +235,7 @@ intern int pth_mctx_set(
         return FALSE;
     mctx->func = func;
     /* capture the current signal mask as this context's initial mask */
-    pth_sc(sigprocmask)(SIG_SETMASK, NULL, &mctx->sysmask);
+    sigprocmask(SIG_SETMASK, NULL, &mctx->sysmask);
     mctx->error = errno;
     return TRUE;
 }
