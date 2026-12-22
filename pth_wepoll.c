@@ -426,6 +426,9 @@ intern void pth_wepoll_notify(pth_gsched_t *g)
        pth_sched_eventmanager), so a producer that finds it clear has
        published in time to be seen. */
 #ifdef PTH_MP
+    /* Ends the target's idle spin early. Some notifications announce
+       work the spin cannot see for itself, such as a message on a port. */
+    pth_atomic_store(&g->nudged, 1);
     if (!pth_atomic_cas(&g->sleeping, 1, 0))
         return;
 #endif

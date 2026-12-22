@@ -806,9 +806,8 @@ in both of two runs.
   wepoll port in place of the TCP byte should save about 55 µs for the
   receiver and 90 µs for the sender. wepoll treats every packet as a
   socket result, so this needs a change to the vendored source.
-- `pth_msgport_put` still notifies every scheduler. Waking only the
-  scheduler of a thread waiting on the port would remove the extra
-  sends. That code is shared with Unix.
+- `pth_msgport_put` notified every scheduler. This was done afterwards;
+  see "Message port notification" below.
 - Timer granularity is unchanged, as explained above.
 
 Verified after the change: Windows 20/20 M:N and 8/8 single-scheduler
@@ -865,6 +864,40 @@ when this change is pushed. If Visual Studio 2022 rejects something,
 that run is where it will show. Windows 11 client editions and
 Windows versions older than build 19045 were not tested on real
 installations.
+
+### Message port notification
+
+Shared with Unix. `MULTISCHED-DESIGN.md` section 14 has the protocol.
+
+A port now records which schedulers found it empty while a thread of
+theirs was waiting on it. `pth_msgport_put` notifies those schedulers
+only, where it used to notify every other scheduler. On Windows a
+notification also ends the target's idle spin early, because the spin
+watches the wake stack and inbox and cannot see a message port.
+
+Four schedulers, Windows Release, same machine as above. Each figure is
+the median of five runs after the change and of three to five before.
+Latency is over 500 messages to an idle scheduler. Round trips are a
+request and reply between two schedulers through two ports, with the
+other two schedulers idle.
+
+| | Before | After |
+|---|---:|---:|
+| Message to an idle scheduler, p50 (µs) | 239 | 153 |
+| Same, p95 / p99 (µs) | 269 / 314 | 171 / 183 |
+| Request and reply round trips/s | 20,064 | 287,482 |
+| Cores used during round trips | 3.4 | 1.6 |
+
+Message latency now matches a mutex handoff, as expected once the two
+extra sends are gone. Most of the round-trip gain comes from ending the
+idle spin: before, a message that arrived during the spin waited for
+the spin to run out.
+
+`test_msgport_mp` gained two cases: receivers on two schedulers sharing
+one port, and 4,000 request and reply round trips with a 10 second
+limit. With the recording of waiting schedulers removed, the second
+took 49 seconds on Windows, where the watchdog recovers each missed
+notification, and so failed.
 
 ## References
 

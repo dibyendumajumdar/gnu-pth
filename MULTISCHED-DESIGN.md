@@ -611,14 +611,24 @@ two things:
   (`put`/`get`/`pending` and the event-manager predicate read, in both the
   select and poll backends); a global spinlock guards the registry ring
   (`create`/`destroy`/`find`).
-* **Wakeup.** `pth_msgport_put()` appends under the lock, then calls
-  `pth_gsched_kick_others()`, which writes a byte to every *other* scheduler's
-  signal pipe. That breaks any scheduler sleeping in `poll(2)` out of its wait;
-  its next event-manager assembly pass re-reads the (now non-empty) port under
-  `mp_lock` and promotes the waiter. The kick carries no inbox message and is
-  idempotent — a spurious kick just costs one extra event-manager pass. The
-  ordering (append-before-kick, both after the lock is released) closes the
-  lost-wakeup window exactly as the mutex/cond path does.
+* **Wakeup.** Each port keeps `mp_waiters`, one bit per scheduler, under
+  `mp_lock`. The event-manager predicate (`pth_msgport_ready()`) sets the
+  calling scheduler's bit whenever it finds the port empty.
+  `pth_msgport_put()` appends under the lock, takes and clears the mask, then
+  calls `pth_gsched_kick(mask)`, which writes a byte to the signal pipe of each
+  *other* scheduler named in it. That breaks a scheduler sleeping in `poll(2)`
+  out of its wait; its next event-manager assembly pass re-reads the (now
+  non-empty) port under `mp_lock` and promotes the waiter. If another thread
+  took the message first, the same pass finds the port empty and sets the bit
+  again. The kick carries no inbox message and is idempotent — a spurious kick
+  (a waiter that has since timed out or been cancelled leaves its bit set)
+  just costs one extra event-manager pass.
+
+  There is no lost-wakeup window because the check and the append are
+  serialized by `mp_lock`: a put either precedes a scheduler's check, which
+  then sees the message, or follows it and finds the bit set. Schedulers with
+  no thread waiting on the port are not disturbed. (Originally a put wrote to
+  every other scheduler's pipe, `pth_gsched_kick_others()`.)
 
 **Scheduler-0 robustness.** This exposed a latent assumption: scheduler 0
 treated an empty ready queue as a fatal "no more threads to schedule" error,
@@ -792,11 +802,11 @@ This is where the design trails top-tier M:N runtimes, by choice:
   monopolizes its scheduler. Go (async preemption via signals), Loom, and BEAM
   (reduction counting) preempt. This is inherent to Pth's model, not the MP
   layer.
-* **The msgport "kick everyone" path (§14)** is the least refined piece — a
-  `put` wakes *all* other schedulers to re-poll rather than doing a directed
-  wakeup to the specific waiter (as mutex/cond do), because ports do not track
-  their waiters. Fine for a low-frequency IPC feature; O(schedulers) doorbells
-  per message, so not suitable as a hot path.
+* **The msgport path (§14)** is still polled. A `put` now wakes only the
+  schedulers that have a thread waiting on the port, but each of those re-scans
+  its waiting threads rather than being handed the specific waiter (as
+  mutex/cond do), and several schedulers waiting on one port are all woken for
+  one message.
 
 ### Verdict
 

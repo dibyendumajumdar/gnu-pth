@@ -183,12 +183,8 @@ static int event_ready(pth_event_t ev, int64_t wall, int64_t now, int64_t *delay
         left = as_us(ev->ev_args.FUNC.tv);
         break;
     case PTH_EVENT_MSG: {
-        pth_msgport_t mp = ev->ev_args.MSG.mp;
-        int ready;
-        pth_spin_lock(&mp->mp_lock);
-        ready = pth_ring_elements(&mp->mp_queue) > 0;
-        pth_spin_unlock(&mp->mp_lock);
-        return ready;
+        /* Also asks pth_msgport_put() to notify this scheduler. */
+        return pth_msgport_ready(ev->ev_args.MSG.mp);
     }
     case PTH_EVENT_TID:
         return ev->ev_args.TID.tid ? ev->ev_args.TID.tid->state == ev->ev_goal
@@ -213,8 +209,15 @@ static int idle_spin(pth_gsched_t *g, int64_t limit)
     int64_t until = monotonic_us() + pth_util_min(limit, PTH_IDLE_SPIN_US);
     do {
         if (pth_atomic_ptr_load(&g->wakebox) || pth_atomic_ptr_load(&g->inbox) ||
-            (!g->stop && pth_atomic_load(&g->stop_requested)))
+            (!g->stop && pth_atomic_load(&g->stop_requested))) {
+            /* The caller looks at everything, so no nudge is outstanding. */
+            pth_atomic_store(&g->nudged, 0);
             return TRUE;
+        }
+        /* A notification with nothing in the inboxes, such as a message
+           on a port: the caller rescans its waiters and may spin again. */
+        if (g->nudged && pth_atomic_xchg(&g->nudged, 0))
+            return 2;
         /* Give way to any thread that is ready to run on this processor,
            such as a preempted lock holder. Returns at once otherwise. */
         SwitchToThread();
@@ -280,8 +283,9 @@ void pth_sched_eventmanager(pth_time_t *snapshot, int poll)
            at everything once more before blocking. */
         if (!armed) {
             if (!spun) {
-                spun = TRUE;
-                if (idle_spin(pth_gsched_active, delay))
+                int found = idle_spin(pth_gsched_active, delay);
+                spun = (found != 2);
+                if (found)
                     continue;
             }
             pth_atomic_store(&pth_gsched_active->sleeping, 1);

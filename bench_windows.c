@@ -279,6 +279,50 @@ static void latency(int n)
     percentiles("message_us", us);
 }
 
+/* Request and reply through two ports, with the peer on the last
+   scheduler and any schedulers in between idle. */
+enum { round_trips = 20000 };
+static pth_msgport_t ask, answer;
+
+static void *echo(void *arg)
+{
+    pth_event_t ev = pth_event(PTH_EVENT_MSG, ask);
+    CHECK(ev);
+    for (int i = 0; i < round_trips; ++i) {
+        pth_message_t *m;
+        while ((m = pth_msgport_get(ask)) == NULL)
+            CHECK(pth_wait(ev) == 1);
+        CHECK(pth_msgport_reply(m));
+    }
+    CHECK(pth_event_free(ev, PTH_FREE_THIS));
+    return NULL;
+}
+
+static void exchange(int n)
+{
+    pth_message_t msg = {0};
+    ask = pth_msgport_create("ask");
+    answer = pth_msgport_create("answer");
+    pth_event_t ev = pth_event(PTH_EVENT_MSG, answer);
+    CHECK(ask && answer && ev);
+    msg.m_replyport = answer;
+    pth_t t = pth_spawn_on(n - 1, NULL, echo, NULL);
+    CHECK(t);
+    LONGLONG start = ticks();
+    double cpu = cpu_seconds();
+    for (int i = 0; i < round_trips; ++i) {
+        CHECK(pth_msgport_put(ask, &msg));
+        while (pth_msgport_get(answer) == NULL)
+            CHECK(pth_wait(ev) == 1);
+    }
+    double elapsed = seconds(start);
+    cpu = cpu_seconds() - cpu;
+    CHECK(pth_join(t, NULL) && pth_event_free(ev, PTH_FREE_THIS));
+    pth_msgport_destroy(ask);
+    pth_msgport_destroy(answer);
+    printf("message_round_trips_per_sec=%.0f cores=%.1f\n", round_trips / elapsed, cpu / elapsed);
+}
+
 int main(void)
 {
     WSADATA data;
@@ -309,6 +353,7 @@ int main(void)
     memory();
     wake(n);
     latency(n);
+    exchange(n);
     locks(1);
     if (n > 1)
         locks(n);

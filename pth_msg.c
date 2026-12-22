@@ -36,6 +36,7 @@ struct pth_msgport_st {
     pth_t          mp_tid;   /* corresponding thread */
     pth_ring_t     mp_queue; /* queue of messages pending on port */
     volatile int   mp_lock;  /* per-port spinlock (multi-scheduler) */
+    uint64_t       mp_waiters; /* schedulers to notify on put (mp_lock) */
 };
 
 #endif /* cpp */
@@ -59,6 +60,7 @@ pth_msgport_t pth_msgport_create(const char *name)
     mp->mp_tid   = pth_current;
     pth_ring_init(&mp->mp_queue);
     pth_spin_init(&mp->mp_lock);
+    mp->mp_waiters = 0;
 
     /* insert into list of existing message ports */
     pth_spin_lock(&pth_msgport_lock);
@@ -130,18 +132,43 @@ int pth_msgport_pending(pth_msgport_t mp)
     return n;
 }
 
+/*
+ * Event-manager predicate for PTH_EVENT_MSG: is a message pending? If
+ * not, the calling scheduler is recorded as having a waiter, under the
+ * same lock that pth_msgport_put() appends under. A put therefore either
+ * precedes this check and is seen by it, or follows it and finds the
+ * scheduler recorded.
+ */
+intern int pth_msgport_ready(pth_msgport_t mp)
+{
+    int ready;
+    pth_spin_lock(&mp->mp_lock);
+    ready = (pth_ring_elements(&mp->mp_queue) > 0);
+#ifdef PTH_MP
+    if (!ready)
+        mp->mp_waiters |= (uint64_t)1 << pth_sched_id();
+#endif
+    pth_spin_unlock(&mp->mp_lock);
+    return ready;
+}
+
 /* put a message on a port */
 int pth_msgport_put(pth_msgport_t mp, pth_message_t *m)
 {
+    uint64_t waiters;
+
     if (mp == NULL)
         return pth_error(FALSE, EINVAL);
     pth_spin_lock(&mp->mp_lock);
     pth_ring_append(&mp->mp_queue, (pth_ringnode_t *)m);
+    waiters = mp->mp_waiters;
+    mp->mp_waiters = 0;
     pth_spin_unlock(&mp->mp_lock);
     /* a thread parked on PTH_EVENT_MSG for this port may live on another
-       scheduler asleep in poll(2); nudge the other schedulers so they
-       re-evaluate the (now non-empty) port on their next loop */
-    pth_gsched_kick_others();
+       scheduler asleep in its poller. Nudge only the schedulers that
+       found the port empty since the last put, so that they re-evaluate
+       it. One that still has a waiter afterwards records itself again. */
+    pth_gsched_kick(waiters);
     return TRUE;
 }
 

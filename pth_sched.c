@@ -118,6 +118,7 @@ struct pth_gsched_st {
     thrd_t osthread;
     pth_atomic_t stop_requested; /* allocation-free shutdown notification */
     pth_atomic_t sleeping;       /* about to block: producers must notify  */
+    pth_atomic_t nudged;         /* notified since the idle spin last looked */
 #endif
 #endif
     pth_atomic_t boot_done;    /* bootstrap finished flag                */
@@ -142,6 +143,9 @@ struct pth_gsched_st {
 };
 
 #define PTH_GSCHED_MAX 64      /* maximum number of schedulers */
+#if PTH_GSCHED_MAX > 64
+#error "pth_msgport_st.mp_waiters holds one bit per scheduler"
+#endif
 
 /* registry of all schedulers (struct-wrapped so scpp can export it) */
 typedef struct { pth_gsched_t *tab[PTH_GSCHED_MAX]; } pth_gsched_tabreg_t;
@@ -254,6 +258,7 @@ intern int pth_scheduler_init(void)
     g->stop = FALSE;
 #if !PTH_HAVE_POSIX && defined(PTH_MP)
     pth_atomic_store(&g->sleeping, 0);
+    pth_atomic_store(&g->nudged, 0);
 #endif
 
     return TRUE;
@@ -430,22 +435,29 @@ intern int pth_gsched_post_raise(pth_gsched_t *g, pth_t t, int sig)
 
 #endif
 /*
- * Nudge every scheduler other than the caller's so it wakes up and
- * re-evaluates its waiting threads. Used by pth_msgport_put(3): message
- * ports are polled (not on a directed-wakeup waiter queue), so a remote
- * put must break the target scheduler out of its sleep. No inbox message
- * is posted; the notification alone triggers a fresh event-manager pass.
+ * Nudge the schedulers named in the mask (bit i is scheduler i), other
+ * than the caller's, so they wake up and re-evaluate their waiting
+ * threads. Used by pth_msgport_put(3): message ports are polled (not on a
+ * directed-wakeup waiter queue), so a remote put must break a scheduler
+ * with a waiter out of its sleep. The port records which schedulers
+ * those are (see pth_msgport_ready). No inbox message is posted; the
+ * notification alone triggers a fresh event-manager pass.
  */
-intern void pth_gsched_kick_others(void)
+intern void pth_gsched_kick(uint64_t mask)
 {
 #ifdef PTH_MP
     pth_gsched_t *self = pth_gsched_active;
     int i, n = pth_atomic_load(&pth_gsched_ntab);
-    for (i = 0; i < n; i++) {
-        pth_gsched_t *o = (i == 0) ? &pth_gsched_pri : pth_gsched_tab[i];
+    for (i = 0; i < n && (mask >> i) != 0; i++) {
+        pth_gsched_t *o;
+        if (!((mask >> i) & 1))
+            continue;
+        o = (i == 0) ? &pth_gsched_pri : pth_gsched_tab[i];
         if (o != NULL && o != self)
             pth_gsched_notify(o);
     }
+#else
+    (void)mask;
 #endif
     return;
 }
@@ -1066,12 +1078,10 @@ intern void pth_sched_eventmanager_poll(pth_time_t *now, int dopoll)
                 }
                 /* Message Port Arrivals */
                 else if (ev->ev_type == PTH_EVENT_MSG) {
-                    /* mp_queue is shared with cross-scheduler pth_msgport_put;
-                       read the predicate under the port's spinlock */
-                    pth_spin_lock(&ev->ev_args.MSG.mp->mp_lock);
-                    if (pth_ring_elements(&(ev->ev_args.MSG.mp->mp_queue)) > 0)
+                    /* also asks pth_msgport_put() to notify this
+                       scheduler if the port is still empty */
+                    if (pth_msgport_ready(ev->ev_args.MSG.mp))
                         this_occurred = TRUE;
-                    pth_spin_unlock(&ev->ev_args.MSG.mp->mp_lock);
                 }
                 /* Mutex Release and Condition Variable Signal events
                    are not polled anymore: threads park on the
@@ -1949,12 +1959,10 @@ intern void pth_sched_eventmanager_evport(pth_time_t *now, int dopoll)
                 }
                 /* Message Port Arrivals */
                 else if (ev->ev_type == PTH_EVENT_MSG) {
-                    /* mp_queue is shared with cross-scheduler pth_msgport_put;
-                       read the predicate under the port's spinlock */
-                    pth_spin_lock(&ev->ev_args.MSG.mp->mp_lock);
-                    if (pth_ring_elements(&(ev->ev_args.MSG.mp->mp_queue)) > 0)
+                    /* also asks pth_msgport_put() to notify this
+                       scheduler if the port is still empty */
+                    if (pth_msgport_ready(ev->ev_args.MSG.mp))
                         this_occurred = TRUE;
-                    pth_spin_unlock(&ev->ev_args.MSG.mp->mp_lock);
                 }
                 /* Mutex Release and Condition Variable Signal events
                    are not polled anymore: threads park on the
@@ -2401,12 +2409,10 @@ intern void pth_sched_eventmanager_select(pth_time_t *now, int dopoll)
                 }
                 /* Message Port Arrivals */
                 else if (ev->ev_type == PTH_EVENT_MSG) {
-                    /* mp_queue is shared with cross-scheduler pth_msgport_put;
-                       read the predicate under the port's spinlock */
-                    pth_spin_lock(&ev->ev_args.MSG.mp->mp_lock);
-                    if (pth_ring_elements(&(ev->ev_args.MSG.mp->mp_queue)) > 0)
+                    /* also asks pth_msgport_put() to notify this
+                       scheduler if the port is still empty */
+                    if (pth_msgport_ready(ev->ev_args.MSG.mp))
                         this_occurred = TRUE;
-                    pth_spin_unlock(&ev->ev_args.MSG.mp->mp_lock);
                 }
                 /* Mutex Release and Condition Variable Signal events
                    are not polled anymore: threads park on the
