@@ -88,36 +88,36 @@ jobs:
       matrix:
         include:
           # Linux (Ubuntu)
-          - name: "linux / MP + poll + pthread"
+          - name: "linux / MP + poll"
             os: ubuntu-latest
-            opts: "-DPTH_MP=ON -DPTH_SCHED_POLL=ON -DPTH_SCHED_EPOLL=OFF -DPTH_BUILD_PTHREAD=ON"
+            opts: "-DPTH_MP=ON -DPTH_SCHED_POLL=ON -DPTH_SCHED_EPOLL=OFF"
           - name: "linux / MP + select"
             os: ubuntu-latest
-            opts: "-DPTH_MP=ON -DPTH_SCHED_POLL=OFF -DPTH_SCHED_EPOLL=OFF -DPTH_BUILD_PTHREAD=ON"
+            opts: "-DPTH_MP=ON -DPTH_SCHED_POLL=OFF -DPTH_SCHED_EPOLL=OFF"
           - name: "linux / single-scheduler"
             os: ubuntu-latest
             opts: "-DPTH_MP=OFF -DPTH_SCHED_POLL=OFF -DPTH_SCHED_EPOLL=OFF"
-          - name: "linux / MP + epoll + pthread"
+          - name: "linux / MP + epoll"
             os: ubuntu-latest
-            opts: "-DPTH_MP=ON -DPTH_SCHED_EPOLL=ON -DPTH_BUILD_PTHREAD=ON"
+            opts: "-DPTH_MP=ON -DPTH_SCHED_EPOLL=ON"
           # Optimized builds turn on _FORTIFY_SOURCE, whose inline wrappers
           # interact with the soft system call mapping in pth.h.
-          - name: "linux / MP + epoll + pthread (Release)"
+          - name: "linux / MP + epoll + soft syscall mapping (Release)"
             os: ubuntu-latest
-            opts: "-DPTH_MP=ON -DPTH_SCHED_EPOLL=ON -DPTH_BUILD_PTHREAD=ON -DCMAKE_BUILD_TYPE=Release"
+            opts: "-DPTH_MP=ON -DPTH_SCHED_EPOLL=ON -DPTH_SYSCALL_SOFT=ON -DCMAKE_BUILD_TYPE=Release"
           - name: "linux / MP + Boost.Context (bctx)"
             os: ubuntu-latest
-            opts: "-DPTH_MP=ON -DPTH_SCHED_POLL=ON -DPTH_SCHED_EPOLL=OFF -DPTH_BUILD_PTHREAD=ON -DPTH_MCTX_MTH=bctx"
+            opts: "-DPTH_MP=ON -DPTH_SCHED_POLL=ON -DPTH_SCHED_EPOLL=OFF -DPTH_MCTX_MTH=bctx"
           # macOS
           - name: "macos / single-scheduler"
             os: macos-latest
             opts: "-DPTH_MP=OFF -DPTH_SCHED_POLL=OFF -DPTH_SCHED_KQUEUE=OFF"
-          - name: "macos / MP + poll + pthread (bctx)"
+          - name: "macos / MP + poll (bctx)"
             os: macos-latest
-            opts: "-DPTH_MP=ON -DPTH_SCHED_POLL=ON -DPTH_SCHED_KQUEUE=OFF -DPTH_BUILD_PTHREAD=ON"
-          - name: "macos / MP + kqueue + pthread (bctx)"
+            opts: "-DPTH_MP=ON -DPTH_SCHED_POLL=ON -DPTH_SCHED_KQUEUE=OFF"
+          - name: "macos / MP + kqueue (bctx)"
             os: macos-latest
-            opts: "-DPTH_MP=ON -DPTH_SCHED_KQUEUE=ON -DPTH_BUILD_PTHREAD=ON"
+            opts: "-DPTH_MP=ON -DPTH_SCHED_KQUEUE=ON"
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -135,10 +135,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: "freebsd / MP + poll + pthread"
-            opts: "-DPTH_MP=ON -DPTH_SCHED_POLL=ON -DPTH_SCHED_KQUEUE=OFF -DPTH_BUILD_PTHREAD=ON"
-          - name: "freebsd / MP + kqueue + pthread"
-            opts: "-DPTH_MP=ON -DPTH_SCHED_KQUEUE=ON -DPTH_BUILD_PTHREAD=ON"
+          - name: "freebsd / MP + poll"
+            opts: "-DPTH_MP=ON -DPTH_SCHED_POLL=ON -DPTH_SCHED_KQUEUE=OFF"
+          - name: "freebsd / MP + kqueue"
+            opts: "-DPTH_MP=ON -DPTH_SCHED_KQUEUE=ON"
           - name: "freebsd / single-scheduler"
             opts: "-DPTH_MP=OFF -DPTH_SCHED_POLL=OFF -DPTH_SCHED_KQUEUE=OFF"
     steps:

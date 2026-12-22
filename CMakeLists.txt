@@ -15,7 +15,6 @@ project(pth VERSION ${PTH_VERSION_SHORT} LANGUAGES C)
 
 # -- options -----------------------------------------------------------------
 option(PTH_BUILD_TESTS   "Build test programs"                        ON)
-option(PTH_BUILD_PTHREAD "Build POSIX pthread emulation library"      OFF)
 option(PTH_DEBUG         "Enable Pth debugging"                       OFF)
 option(PTH_SYSCALL_SOFT  "Enable soft system call mapping"            OFF)
 option(PTH_SYSCALL_HARD  "Enable hard system call mapping"            OFF)
@@ -56,7 +55,7 @@ set(PTH_HSRCS
     pth_compat.c pth_debug.c pth_syscall.c pth_errno.c pth_ring.c pth_mctx.c
     pth_uctx.c pth_clean.c pth_time.c pth_tcb.c pth_util.c pth_pqueue.c
     pth_event.c pth_sched.c pth_data.c pth_msg.c pth_cancel.c pth_sync.c
-    pth_attr.c pth_lib.c pth_fork.c pth_high.c pth_ext.c pth_string.c pthread.c)
+    pth_attr.c pth_lib.c pth_fork.c pth_high.c pth_ext.c pth_string.c)
 set(_hsrc_paths "")
 foreach(f ${PTH_HSRCS})
     list(APPEND _hsrc_paths "${CMAKE_CURRENT_SOURCE_DIR}/${f}")
@@ -70,16 +69,6 @@ endif()
 set(PTH_HAVE_POSIX 1)
 enable_language(ASM)   # vendored Boost.Context fcontext
 
-if(PTH_BUILD_PTHREAD)
-    set(PTH_SYSCALL_SOFT ON)  # required for the pthread emulation
-endif()
-if(PTH_MP AND PTH_BUILD_PTHREAD)
-    # The emulation owns the pthread_* symbols, so the MP core reaches the
-    # real OS-thread primitives via dlsym(RTLD_NEXT) (see pth_sched.c, guarded
-    # by PTH_EMULATION). pthread_create(3) then round-robins new threads
-    # across the schedulers.
-    message(STATUS "Building pthread emulation with multi-scheduler (PTH_MP) support")
-endif()
 
 include(CheckIncludeFile)
 include(CheckFunctionExists)
@@ -409,12 +398,9 @@ set(PTH_MCTX_DSP "${PTH_MCTX_DSP_RESOLVED}")
 set(PTH_MCTX_STK "${PTH_MCTX_STK_RESOLVED}")
 configure_file(cmake/pth_acdef.h.cmake.in "${GEN}/pth_acdef.h" @ONLY)
 
-# pth_acmac.h, pth.h, pthread.h from the original autoconf templates
+# pth_acmac.h and pth.h from the original autoconf templates
 configure_file(pth_acmac.h.in "${GEN}/pth_acmac.h" @ONLY)
 configure_file(pth.h.in       "${GEN}/pth.h"       @ONLY)
-if(PTH_BUILD_PTHREAD)
-    configure_file(pthread.h.in "${GEN}/pthread.h" @ONLY)
-endif()
 
 find_program(SH_PROGRAM sh REQUIRED)
 add_custom_command(
@@ -480,34 +466,6 @@ set_target_properties(pth PROPERTIES
     VERSION "${PTH_VERSION_SHORT}"
     POSITION_INDEPENDENT_CODE ON)
 
-if(PTH_BUILD_PTHREAD)
-    add_library(pth_pthread ${PTH_SOURCES} pthread.c ${_bctx_srcs})
-    add_dependencies(pth_pthread pth_p_h)
-    target_include_directories(pth_pthread PUBLIC "${GEN}" "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_compile_definitions(pth_pthread PRIVATE PTH_EMULATION)
-    target_link_libraries(pth_pthread PUBLIC ${PTH_EXTRA_LIBS} ${CMAKE_DL_LIBS})
-    if(PTH_MP)
-        target_compile_definitions(pth_pthread PUBLIC PTH_MP)
-        target_link_libraries(pth_pthread PUBLIC Threads::Threads)
-    endif()
-    if(PTH_COND_LEGACY_YIELD)
-        target_compile_definitions(pth_pthread PRIVATE PTH_COND_LEGACY_YIELD)
-    endif()
-    if(PTH_SCHED_POLL)
-        target_compile_definitions(pth_pthread PRIVATE PTH_SCHED_POLL)
-    endif()
-    if(PTH_SCHED_EPOLL)
-        target_compile_definitions(pth_pthread PRIVATE PTH_SCHED_EPOLL)
-    endif()
-    if(PTH_SCHED_KQUEUE)
-        target_compile_definitions(pth_pthread PRIVATE PTH_SCHED_KQUEUE)
-    endif()
-    set_target_properties(pth_pthread PROPERTIES
-        OUTPUT_NAME pthread
-        VERSION "${PTH_VERSION_SHORT}"
-        POSITION_INDEPENDENT_CODE ON)
-endif()
-
 # -- tests ---------------------------------------------------------------------
 if(PTH_BUILD_TESTS)
     enable_testing()
@@ -517,17 +475,6 @@ if(PTH_BUILD_TESTS)
         add_executable(${t} ${t}.c test_common.c)
         target_link_libraries(${t} PRIVATE pth)
     endforeach()
-    if(PTH_BUILD_PTHREAD)
-        add_executable(test_pthread test_pthread.c test_common.c)
-        target_link_libraries(test_pthread PRIVATE pth_pthread)
-        if(PTH_MP)
-            # verifies pthread_create(3) spreads threads across schedulers
-            add_executable(test_pthread_mp test_pthread_mp.c)
-            target_link_libraries(test_pthread_mp PRIVATE pth_pthread)
-            add_test(NAME test_pthread_mp COMMAND test_pthread_mp)
-            set_tests_properties(test_pthread_mp PROPERTIES TIMEOUT 120)
-        endif()
-    endif()
     # Only test_std and test_uctx are self-terminating, non-interactive tests;
     # the others (mp, sig, philo, misc, select, httpd) are interactive demos.
     foreach(t test_std test_uctx test_sync test_mutexfair test_pollfd test_badfd test_closewait)
@@ -555,13 +502,6 @@ install(TARGETS pth
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(FILES "${GEN}/pth.h" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/pth.3" DESTINATION "${CMAKE_INSTALL_MANDIR}/man3")
-if(PTH_BUILD_PTHREAD)
-    install(TARGETS pth_pthread
-            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    install(FILES "${GEN}/pthread.h" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/pth)
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/pthread.3" DESTINATION "${CMAKE_INSTALL_MANDIR}/man3")
-endif()
 
 set(PTH_PC_PRIVATE_LIBS "")
 if(PTH_MP)

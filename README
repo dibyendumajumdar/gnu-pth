@@ -12,7 +12,7 @@
   (M:N) mode: N independent cooperative schedulers, each on its own OS
   thread, so green threads run in parallel on multiple cores -- while
   still being written as straight-line, blocking-style code through Pth's
-  native API (or its optional POSIX pthreads emulation).
+  native API.
 
   You still write ordinary sequential code -- pth_read() just returns
   bytes -- but the library can now use more than one CPU, wait on large
@@ -43,9 +43,9 @@
      removed.
   o  Native Windows x64 port: Win32 fibers, M:N scheduling on C11
      threads and cooperative TCP and UDP sockets through wepoll. There
-     are no POSIX file descriptors, signals, fork or pthread emulation
-     on Windows, and timed waits follow the 15.6 ms system timer. See
-     INSTALL to build it and WINDOWS-DESIGN.md for its behavior.
+     are no POSIX file descriptors, signals or fork on Windows, and
+     timed waits follow the 15.6 ms system timer. See INSTALL to build
+     it and WINDOWS-DESIGN.md for its behavior.
   o  Platform scope narrowed to current targets (below); the legacy
      setjmp/sigaltstack machine-context "dispatch zoo" for long-dead
      platforms has been removed.
@@ -73,8 +73,11 @@
 
   Notable options: -DPTH_MP=ON (multi-scheduler; default ON),
   -DPTH_SCHED_EPOLL / -DPTH_SCHED_KQUEUE (native readiness backend;
-  default per platform), -DPTH_MCTX_MTH=mcsc|bctx, and
-  -DPTH_BUILD_PTHREAD=ON (POSIX pthreads emulation; default OFF).
+  default per platform) and -DPTH_MCTX_MTH=mcsc|bctx.
+
+  The POSIX pthreads emulation library of upstream Pth (libpthread on
+  top of Pth, -DPTH_BUILD_PTHREAD) has been removed. Its last state is
+  kept on the pthread_emulation branch.
 
   DOCUMENTATION
 

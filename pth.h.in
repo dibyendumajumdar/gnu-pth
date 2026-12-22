@@ -54,7 +54,6 @@
 @EXTRA_INCLUDE_SYS_SELECT_H@
 
     /* fallbacks for essential typedefs */
-#ifndef _PTHREAD_PRIVATE
 @FALLBACK_PID_T@
 @FALLBACK_SIZE_T@
 @FALLBACK_SSIZE_T@
@@ -62,7 +61,6 @@
 @FALLBACK_OFF_T@
 @FALLBACK_SIG_ATOMIC_T@
 @FALLBACK_NFDS_T@
-#endif /* !_PTHREAD_PRIVATE */
 #endif
 
     /* extra structure definitions */
@@ -366,7 +364,6 @@ enum {
 
 #if PTH_HAVE_POSIX
     /* optionally fake poll(2) data structure and options */
-#ifndef _PTHREAD_PRIVATE
 #define PTH_FAKE_POLL @PTH_FAKE_POLL@
 #if !(PTH_FAKE_POLL)
 /* use vendor poll(2) environment */
@@ -415,10 +412,8 @@ struct pollfd {
     short revents;              /* events found on return        */
 };
 #endif
-#endif /* !_PTHREAD_PRIVATE */
 
     /* optionally fake readv(2)/writev(2) data structure and options */
-#ifndef _PTHREAD_PRIVATE
 #define PTH_FAKE_RWV @PTH_FAKE_RWV@
 #if !(PTH_FAKE_RWV)
 /* use vendor readv(2)/writev(2) environment */
@@ -436,7 +431,6 @@ struct iovec {
 #define UIO_MAXIOV 1024
 #endif
 #endif
-#endif /* !_PTHREAD_PRIVATE */
 #endif
 
     /* extension support */

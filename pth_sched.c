@@ -25,47 +25,17 @@
                              /* ``Recursive, adj.;
                                   see Recursive.''
                                      -- Unknown   */
-/* RTLD_NEXT (used by the MP+emulation OS-thread shim below) needs _GNU_SOURCE
-   defined before any system header is pulled in via pth_p.h */
-#if defined(PTH_MP) && defined(PTH_EMULATION) && !defined(_GNU_SOURCE)
-#define _GNU_SOURCE 1
-#endif
 #include "pth_p.h"
 
 #if defined(PTH_MP) && PTH_HAVE_POSIX
 /*
- * OS-thread primitives for the auxiliary schedulers. When Pth is built as
- * the POSIX pthread emulation (PTH_EMULATION, i.e. pthread.c is linked in),
- * the pthread_* symbols are the emulation's own, so we must reach the REAL
- * libc primitives via dlsym(RTLD_NEXT). pthread_t is unsigned long on the
- * supported targets, which is exactly what pth_gsched_st.osthread stores.
+ * OS-thread primitives for the auxiliary schedulers. Only three are
+ * needed, so they are declared here rather than through <pthread.h>.
+ * osthread in pth_gsched_st stores the pthread_t as an unsigned long,
+ * which is its width on the supported targets. pthread_sigmask's
+ * signature matches <signal.h>, so a redundant declaration from there
+ * is harmless.
  */
-#if defined(PTH_EMULATION)
-#include <dlfcn.h>
-#include <signal.h>
-typedef int (*pth_osc_fp)(unsigned long *, const void *, void *(*)(void *), void *);
-typedef int (*pth_osj_fp)(unsigned long, void **);
-typedef int (*pth_oss_fp)(int, const sigset_t *, sigset_t *);
-static pth_osc_fp pth_os_create_fp  = NULL;
-static pth_osj_fp pth_os_join_fp    = NULL;
-static pth_oss_fp pth_os_sigmask_fp = NULL;
-static void pth_os_resolve(void)
-{
-    if (pth_os_create_fp == NULL) {
-        pth_os_create_fp  = (pth_osc_fp)dlsym(RTLD_NEXT, "pthread_create");
-        pth_os_join_fp    = (pth_osj_fp)dlsym(RTLD_NEXT, "pthread_join");
-        pth_os_sigmask_fp = (pth_oss_fp)dlsym(RTLD_NEXT, "pthread_sigmask");
-    }
-}
-#define PTH_OS_CREATE(ptid, fn, arg) (pth_os_resolve(), pth_os_create_fp((ptid), NULL, (fn), (arg)))
-#define PTH_OS_JOIN(tid)             (pth_os_resolve(), pth_os_join_fp((tid), NULL))
-#define PTH_OS_SIGMASK(how, s, o)    (pth_os_resolve(), pth_os_sigmask_fp((how), (s), (o)))
-#else
-/* Do NOT pull in <pthread.h> here: in a combined build (core lib + pthread
-   emulation) Pth's own pthread.h can shadow the system one and clash. We
-   need only three primitives, so declare them directly (pthread_t is
-   unsigned long on the supported targets). pthread_sigmask's signature
-   matches <signal.h>, so a redundant declaration from there is harmless. */
 #include <signal.h>
 extern int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
 extern int pthread_join(unsigned long, void **);
@@ -73,7 +43,6 @@ extern int pthread_sigmask(int, const sigset_t *, sigset_t *);
 #define PTH_OS_CREATE(ptid, fn, arg) pthread_create((ptid), NULL, (fn), (arg))
 #define PTH_OS_JOIN(tid)             pthread_join((tid), NULL)
 #define PTH_OS_SIGMASK(how, s, o)    pthread_sigmask((how), (s), (o))
-#endif
 #endif /* PTH_MP */
 
 #if cpp

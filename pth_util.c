@@ -31,10 +31,9 @@
 #include <sched.h>
 /*
  * Real-OS thread yield used by the spin-wait back-off in pth_atomic.h.  Defined
- * in this translation unit precisely because it includes neither <pthread.h>
- * (whose emulation macro rewrites sched_yield -> the cooperative
- * pthread_yield_np) nor forces the hard-syscall nanosleep wrapper, so a
- * contended internal spinlock can never re-enter the Pth cooperative scheduler.
+ * out of line, in a translation unit where no macro renames sched_yield and
+ * the hard-syscall nanosleep wrapper is not involved, so a contended internal
+ * spinlock can never re-enter the Pth cooperative scheduler.
  */
 void pth_spin_yield(void)
 {

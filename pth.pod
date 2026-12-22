@@ -221,11 +221,6 @@ occur, including pending I/O on file descriptors, asynchronous signals,
 elapsed timers, pending I/O on message ports, thread and process termination,
 and even results of customized callback functions.
 
-B<Pth> also provides an optional emulation API for POSIX.1c threads
-(`Pthreads') which can be used for backward compatibility to existing
-multithreaded applications. See B<Pth>'s pthread(3) manual page for
-details.
-
 =head2 Threading Background
 
 When programming event-driven applications, usually servers, lots of
@@ -2698,7 +2693,7 @@ ISBN 0-201-63392-2
 
 =head2 Related Manpages
 
-pth-config(1), pthread(3).
+pth-config(1).
 
 getcontext(2), setcontext(2), makecontext(2), swapcontext(2),
 sigstack(2), sigaltstack(2), sigaction(2), sigemptyset(2), sigaddset(2),

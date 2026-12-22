@@ -2,7 +2,7 @@
 if(NOT MSVC OR NOT CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
     message(FATAL_ERROR "Native Windows builds require MSVC targeting x64")
 endif()
-foreach(opt BUILD_SHARED_LIBS PTH_BUILD_PTHREAD PTH_SYSCALL_SOFT PTH_SYSCALL_HARD
+foreach(opt BUILD_SHARED_LIBS PTH_SYSCALL_SOFT PTH_SYSCALL_HARD
             PTH_SCHED_POLL PTH_SCHED_EPOLL PTH_SCHED_KQUEUE)
     if(${opt})
         message(FATAL_ERROR "${opt} is unsupported on native Windows")

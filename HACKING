@@ -134,15 +134,7 @@
   pth_util.c ............ Pth module source: utility functions
   pth_vers.c ............ Pth module source: library version (generated)
 
-  pthread-config.1 ...... Pthread API config script manual page (pre-generated)
-  pthread-config.in ..... Pthread API config script input
-  pthread-config.pod .... Pthread API config script manual page source
-  pthread.3 ............. Pthread API manual page (pre-generated)
-  pthread.pod ........... Pthread API manual page source
-  pthread.c ............. Pthread API functions
-  pthread.h.in .......... Pthread API public header source
 
-  pthread.ps ............ Pthread API overview (from SMI)
   rse-pmt.ps ............ Article `Portable Multithreading' for pth_mctx.c
 
   shtool ................ Shtool script
@@ -156,7 +148,6 @@
   test_misc.c ........... Test module: Miscellaneous
   test_mp.c ............. Test module: Message Ports
   test_philo.c .......... Test module: Five Dining Philosophers
-  test_pthread.c ........ Test module: Pthread API
   test_select.c ......... Test module: pth_select(3) handling
   test_sfio.c ........... Test module: AT&T Sfio support
   test_sig.c ............ Test module: Signal handling

@@ -544,6 +544,12 @@ dispatcher remains the scalable end goal (§ discussion).
 
 ## 13. Phase 4: multi-scheduler pthread emulation
 
+> **Removed.** The pthread emulation (`pthread.c`, `pthread.h`,
+> `PTH_BUILD_PTHREAD`, `PTH_EMULATION`) is no longer part of this tree. Its
+> last state is on the `pthread_emulation` branch. This section is kept as a
+> record of how it worked with `PTH_MP`. What remains in `pth_sched.c` is the
+> plain MP path below: the three OS-thread primitives declared directly.
+
 The POSIX pthread emulation (`pthread.c`) now works together with `PTH_MP`,
 so existing pthreads programs get multi-core parallelism by relinking against
 `libpthread` (Pth's) with no source changes. `pthread_create(3)` round-robins

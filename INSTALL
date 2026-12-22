@@ -39,10 +39,6 @@
   PTH_BUILD_TESTS=ON|OFF (default=ON)
       Build the test_xxx programs and register them with ctest.
 
-  PTH_BUILD_PTHREAD=ON|OFF (default=OFF)
-      Build and install the POSIX Threads ("pthread") emulation library
-      (libpthread built on top of Pth). Forces PTH_SYSCALL_SOFT=ON.
-
   PTH_MP=ON|OFF (default=ON)
       Enable multi-scheduler (M:N, multi-CPU) support: N cooperative
       schedulers on N OS threads. See MULTISCHED-DESIGN.md.
@@ -53,7 +49,7 @@
 
   PTH_SYSCALL_SOFT=ON|OFF (default=OFF)
       Enable the soft system call mapping (pth_read() etc. as macros over
-      the real calls) in pth.h and pthread.h.
+      the real calls) in pth.h.
 
   PTH_SYSCALL_HARD=ON|OFF (default=OFF)
       Enable the hard system call mapping in pth_syscall.c, i.e. libpth
@@ -73,7 +69,7 @@
       core. *BSD/macOS only; implies PTH_SCHED_POLL.
 
   BUILD_SHARED_LIBS=ON|OFF (default=OFF)
-      Build libpth (and libpthread, if enabled) as a shared library
+      Build libpth as a shared library
       instead of static.
 
   PTH_MCTX_MTH=mcsc|bctx (default: autodetect; mcsc on Linux/FreeBSD,
