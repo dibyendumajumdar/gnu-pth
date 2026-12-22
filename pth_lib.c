@@ -416,7 +416,7 @@ pth_t pth_spawn_on(int sid, pth_attr_t attr, void *(*func)(void *), void *arg)
        the target's inbox (only the home scheduler touches its queues) */
     t->sched_home = g;
     t->state = PTH_STATE_NEW;
-    if (!pth_gsched_post(g, PTH_GMSG_SPAWN, t, NULL)) {
+    if (!pth_gsched_post(g, PTH_GMSG_SPAWN, t)) {
         pth_tcb_free(t);
         return pth_error((pth_t)NULL, ENOMEM);
     }
@@ -608,7 +608,7 @@ static void pth_join_cleanup(void *arg)
 {
     pth_t tid = (pth_t)arg;
     pth_spin_lock(&tid->join_lock);
-    pth_waitq_remove(&tid->join_waitq, pth_current);
+    pth_waitq_settle(pth_current, pth_waitq_remove(&tid->join_waitq, pth_current));
     pth_spin_unlock(&tid->join_lock);
     return;
 }
@@ -644,13 +644,13 @@ int pth_join(pth_t tid, void **value)
             pth_cleanup_pop(FALSE);
             pth_spin_lock(&tid->join_lock);
             /* no-op if the dying scheduler already dequeued us */
-            pth_waitq_remove(&tid->join_waitq, pth_current);
+            pth_waitq_settle(pth_current, pth_waitq_remove(&tid->join_waitq, pth_current));
         }
         arg = tid->join_arg;
         pth_spin_unlock(&tid->join_lock);
         if (value != NULL)
             *value = arg;
-        pth_gsched_post(tid->sched_home, PTH_GMSG_REAP, tid, NULL);
+        pth_gsched_post(tid->sched_home, PTH_GMSG_REAP, tid);
         return TRUE;
     }
     if (pth_ctrl(PTH_CTRL_GETTHREADS) == 1)
@@ -685,7 +685,7 @@ int pth_yield(pth_t to)
             /* cross-scheduler yield-to: we cannot favour a thread that runs on
                another scheduler, so hand its home scheduler a hint to bump it
                and then simply yield our own scheduler (like pth_yield(NULL)) */
-            (void)pth_gsched_post(to->sched_home, PTH_GMSG_FAVOR, to, NULL);
+            (void)pth_gsched_post(to->sched_home, PTH_GMSG_FAVOR, to);
         }
         else {
             switch (to->state) {
@@ -754,7 +754,7 @@ int pth_suspend(pth_t t)
            which owns its run queues. Carried out asynchronously (a request);
            if the target is momentarily running on its scheduler it is back in
            a queue by the time the message is drained. */
-        if (!pth_gsched_post(t->sched_home, PTH_GMSG_SUSPEND, t, NULL))
+        if (!pth_gsched_post(t->sched_home, PTH_GMSG_SUSPEND, t))
             return pth_error(FALSE, EAGAIN);
         return TRUE;
     }
@@ -790,7 +790,7 @@ int pth_resume(pth_t t)
     if (t == pth_sched || t == pth_current)
         return pth_error(FALSE, EPERM);
     if (t->sched_home != pth_gsched_active) {
-        if (!pth_gsched_post(t->sched_home, PTH_GMSG_RESUME, t, NULL))
+        if (!pth_gsched_post(t->sched_home, PTH_GMSG_RESUME, t))
             return pth_error(FALSE, EAGAIN);
         return TRUE;
     }

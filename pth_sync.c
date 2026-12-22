@@ -91,6 +91,27 @@ intern int pth_waitq_remove(pth_waitq_t *q, pth_t t)
     return FALSE;
 }
 
+/* End a park, under the primitive's lock and on the home scheduler.
+   `removed' tells whether the thread was still queued. If not, a waker
+   dequeued it and has sent, or is about to send, a wakeup message. Unless
+   that message has already marked the event it is now stale: count it,
+   so the inbox drain discards it instead of touching a later wait or a
+   freed event. Returns TRUE if the thread had been dequeued. The wakeup
+   is then the caller's to use or to pass on. */
+intern int pth_waitq_settle(pth_t t, int removed)
+{
+    pth_event_t ev = t->wq_event;
+
+    if (ev == NULL)
+        return FALSE;
+    t->wq_event = NULL;
+    if (removed)
+        return FALSE;
+    if (ev->ev_status == PTH_STATUS_PENDING)
+        t->wq_stale++;
+    return TRUE;
+}
+
 /* Save registration errors before unqueueing or reacquiring a lock.
    Only pop a cleanup handler if we successfully pushed it. */
 static int sync_wait_error(pth_event_t ev, void (*cleanup)(void *), void *arg)
@@ -155,12 +176,13 @@ static void pth_mutex_wait_cleanup(void *arg)
            are being cancelled before we could take it. Pass the lock on to
            the next waiter, or fully release it if the queue is now empty,
            so the mutex is never left stuck owned by a dead thread. */
+        pth_waitq_settle(pth_current, FALSE);
         w = pth_waitq_shift(&mutex->mx_waitq);
         if (w != NULL) {
             mutex->mx_owner = w;
             mutex->mx_count = 1;
             pth_spin_unlock(&mutex->mx_lock);
-            pth_gsched_wake(w->sched_home, w, w->wq_event);
+            pth_gsched_wake(w);
             return;
         }
         pth_atomic_store(&mutex->mx_state,
@@ -168,8 +190,17 @@ static void pth_mutex_wait_cleanup(void *arg)
         mutex->mx_owner = NULL;
         mutex->mx_count = 0;
     }
-    else
-        pth_waitq_remove(&mutex->mx_waitq, pth_current);
+    else if (   pth_waitq_settle(pth_current,
+                                 pth_waitq_remove(&mutex->mx_waitq, pth_current))
+             && !(pth_atomic_load(&mutex->mx_state) & PTH_MUTEX_LOCKED)) {
+        /* barging mode: a release picked us to contend for the free mutex.
+           We never will, so wake the next waiter in our place. */
+        w = pth_waitq_shift(&mutex->mx_waitq);
+        pth_spin_unlock(&mutex->mx_lock);
+        if (w != NULL)
+            pth_gsched_wake(w);
+        return;
+    }
     pth_spin_unlock(&mutex->mx_lock);
     return;
 }
@@ -178,7 +209,7 @@ int pth_mutex_acquire(pth_mutex_t *mutex, int tryonly, pth_event_t ev_extra)
 {
     static pth_key_t ev_key = PTH_KEY_INIT;
     pth_event_t ev;
-    int wait_error;
+    int wait_error, granted;
 
     pth_debug2("pth_mutex_acquire: called from thread \"%s\"", pth_current->name);
 
@@ -243,6 +274,7 @@ int pth_mutex_acquire(pth_mutex_t *mutex, int tryonly, pth_event_t ev_extra)
            (mutex kept LOCKED, mx_owner set to us, and we were already
            dequeued). Recognise that and take the lock without re-contending. */
         if (mutex->mx_owner == pth_current) {
+            pth_waitq_settle(pth_current, FALSE);
             pth_ring_append(&(pth_current->mutexring), &(mutex->mx_node));
             pth_spin_unlock(&mutex->mx_lock);
             if (ev_extra != NULL)
@@ -251,10 +283,14 @@ int pth_mutex_acquire(pth_mutex_t *mutex, int tryonly, pth_event_t ev_extra)
             return TRUE;
         }
         /* no-op if the releaser already dequeued us */
-        pth_waitq_remove(&mutex->mx_waitq, pth_current);
+        granted = pth_waitq_settle(pth_current,
+                                   pth_waitq_remove(&mutex->mx_waitq, pth_current));
         if (ev_extra != NULL) {
             pth_event_isolate(ev);
-            if (pth_event_status(ev) == PTH_STATUS_PENDING) {
+            /* A release that dequeued us is a wakeup even when only the extra
+               event has been seen so far. Contend for the mutex: giving up
+               here would strand the waiters queued behind us. */
+            if (!granted && pth_event_status(ev) == PTH_STATUS_PENDING) {
                 pth_spin_unlock(&mutex->mx_lock);
                 return pth_error(FALSE, EINTR);
             }
@@ -304,7 +340,7 @@ int pth_mutex_release(pth_mutex_t *mutex)
             mutex->mx_count = 1;
             pth_ring_delete(&(pth_current->mutexring), &(mutex->mx_node));
             pth_spin_unlock(&mutex->mx_lock);
-            pth_gsched_wake(w->sched_home, w, w->wq_event);
+            pth_gsched_wake(w);
         }
         else {
             /* barging mode (default): drop the lock and wake one waiter,
@@ -316,7 +352,7 @@ int pth_mutex_release(pth_mutex_t *mutex)
             pth_ring_delete(&(pth_current->mutexring), &(mutex->mx_node));
             pth_spin_unlock(&mutex->mx_lock);
             if (w != NULL)
-                pth_gsched_wake(w->sched_home, w, w->wq_event);
+                pth_gsched_wake(w);
         }
     }
     else
@@ -370,16 +406,66 @@ int pth_rwlock_init(pth_rwlock_t *rwlock)
     return TRUE;
 }
 
+/* The lock is free: wake a parked writer if any, else release the whole
+   herd of parked readers. Called with rw_lock held. Unlocks it. */
+static void pth_rwlock_wake(pth_rwlock_t *rwlock)
+{
+    pth_t w;
+    pth_t chain;
+
+    w = pth_waitq_shift(&rwlock->rw_waitq_rw);
+    if (w != NULL) {
+        rwlock->rw_wrwait--;
+        pth_spin_unlock(&rwlock->rw_lock);
+        pth_gsched_wake(w);
+    }
+    else {
+        chain = NULL;
+        while ((w = pth_waitq_shift(&rwlock->rw_waitq_rd)) != NULL) {
+            w->wq_next = chain;
+            chain = w;
+        }
+        pth_spin_unlock(&rwlock->rw_lock);
+        while (chain != NULL) {
+            w = chain;
+            chain = w->wq_next;
+            w->wq_next = NULL;
+            pth_gsched_wake(w);
+        }
+    }
+    return;
+}
+
+/* Leave the wait queues (rw_lock held). TRUE if a releaser dequeued us. */
+static int pth_rwlock_unpark(pth_rwlock_t *rwlock)
+{
+    int removed = pth_waitq_remove(&rwlock->rw_waitq_rw, pth_current);
+
+    if (removed)
+        rwlock->rw_wrwait--;
+    else
+        removed = pth_waitq_remove(&rwlock->rw_waitq_rd, pth_current);
+    return pth_waitq_settle(pth_current, removed);
+}
+
+/* Give up waiting and unlock rw_lock. A release that picked us while the
+   lock is still free must reach the waiters parked behind us instead. */
+static void pth_rwlock_abandon(pth_rwlock_t *rwlock, int granted)
+{
+    if (granted && rwlock->rw_owner == NULL && rwlock->rw_readers == 0)
+        pth_rwlock_wake(rwlock);
+    else
+        pth_spin_unlock(&rwlock->rw_lock);
+    return;
+}
+
 /* dequeue us from the wait queues if we get cancelled inside pth_wait(3) */
 static void pth_rwlock_wait_cleanup(void *arg)
 {
     pth_rwlock_t *rwlock = (pth_rwlock_t *)arg;
 
     pth_spin_lock(&rwlock->rw_lock);
-    if (pth_waitq_remove(&rwlock->rw_waitq_rw, pth_current))
-        rwlock->rw_wrwait--;
-    pth_waitq_remove(&rwlock->rw_waitq_rd, pth_current);
-    pth_spin_unlock(&rwlock->rw_lock);
+    pth_rwlock_abandon(rwlock, pth_rwlock_unpark(rwlock));
     return;
 }
 
@@ -388,7 +474,7 @@ int pth_rwlock_acquire(pth_rwlock_t *rwlock, int op, int tryonly, pth_event_t ev
     static pth_key_t ev_key_rd = PTH_KEY_INIT;
     static pth_key_t ev_key_rw = PTH_KEY_INIT;
     pth_event_t ev;
-    int wait_error;
+    int wait_error, granted;
 
     /* consistency checks */
     if (rwlock == NULL)
@@ -445,17 +531,12 @@ int pth_rwlock_acquire(pth_rwlock_t *rwlock, int op, int tryonly, pth_event_t ev
         wait_error = sync_wait_error(ev, pth_rwlock_wait_cleanup, rwlock);
 
         pth_spin_lock(&rwlock->rw_lock);
-        /* no-ops if a releaser already dequeued us */
-        if (op == PTH_RWLOCK_RW) {
-            if (pth_waitq_remove(&rwlock->rw_waitq_rw, pth_current))
-                rwlock->rw_wrwait--;
-        }
-        else
-            pth_waitq_remove(&rwlock->rw_waitq_rd, pth_current);
+        granted = pth_rwlock_unpark(rwlock);
         if (ev_extra != NULL)
             pth_event_isolate(ev);
-        if (wait_error || (ev_extra && pth_event_status(ev) == PTH_STATUS_PENDING)) {
-            pth_spin_unlock(&rwlock->rw_lock);
+        /* As for a mutex, a release that dequeued us beats the extra event. */
+        if (wait_error || (ev_extra && !granted && pth_event_status(ev) == PTH_STATUS_PENDING)) {
+            pth_rwlock_abandon(rwlock, granted);
             return pth_error(FALSE, wait_error ? wait_error : EINTR);
         }
         /* loop and re-check (someone may have barged in) */
@@ -464,9 +545,6 @@ int pth_rwlock_acquire(pth_rwlock_t *rwlock, int op, int tryonly, pth_event_t ev
 
 int pth_rwlock_release(pth_rwlock_t *rwlock)
 {
-    pth_t w;
-    pth_t chain;
-
     /* consistency checks */
     if (rwlock == NULL)
         return pth_error(FALSE, EINVAL);
@@ -495,28 +573,7 @@ int pth_rwlock_release(pth_rwlock_t *rwlock)
         }
     }
 
-    /* the lock became free: wake a parked writer if any,
-       else release the whole herd of parked readers */
-    w = pth_waitq_shift(&rwlock->rw_waitq_rw);
-    if (w != NULL) {
-        rwlock->rw_wrwait--;
-        pth_spin_unlock(&rwlock->rw_lock);
-        pth_gsched_wake(w->sched_home, w, w->wq_event);
-    }
-    else {
-        chain = NULL;
-        while ((w = pth_waitq_shift(&rwlock->rw_waitq_rd)) != NULL) {
-            w->wq_next = chain;
-            chain = w;
-        }
-        pth_spin_unlock(&rwlock->rw_lock);
-        while (chain != NULL) {
-            w = chain;
-            chain = w->wq_next;
-            w->wq_next = NULL;
-            pth_gsched_wake(w->sched_home, w, w->wq_event);
-        }
-    }
+    pth_rwlock_wake(rwlock);
     return TRUE;
 }
 
@@ -535,21 +592,58 @@ int pth_cond_init(pth_cond_t *cond)
     return TRUE;
 }
 
+/* Leave the wait queue. TRUE if a notifier had already dequeued us. */
+static int pth_cond_unpark(pth_cond_t *cond)
+{
+    int removed, granted;
+
+    pth_spin_lock(&cond->cn_lock);
+    removed = pth_waitq_remove(&cond->cn_waitq, pth_current);
+    if (removed)
+        cond->cn_waiters--;
+    granted = pth_waitq_settle(pth_current, removed);
+    pth_spin_unlock(&cond->cn_lock);
+    return granted;
+}
+
+/* dequeue one (or all) waiters and hand each a directed wakeup.
+   Returns TRUE if one of them lives on the calling scheduler. */
+static int pth_cond_wake(pth_cond_t *cond, int broadcast)
+{
+    pth_t w;
+    int wokelocal = FALSE;
+
+    for (;;) {
+        pth_spin_lock(&cond->cn_lock);
+        w = pth_waitq_shift(&cond->cn_waitq);
+        if (w != NULL)
+            cond->cn_waiters--;
+        pth_spin_unlock(&cond->cn_lock);
+        if (w == NULL)
+            break;
+        pth_gsched_wake(w);
+        if (w->sched_home == pth_gsched_active)
+            wokelocal = TRUE;
+        if (!broadcast)
+            break;
+    }
+    return wokelocal;
+}
+
 static void pth_cond_cleanup_handler(void *_cleanvec)
 {
     pth_mutex_t *mutex = (pth_mutex_t *)(((void **)_cleanvec)[0]);
     pth_cond_t  *cond  = (pth_cond_t  *)(((void **)_cleanvec)[1]);
 
+    /* Unpark first: parking on the mutex below reuses the wait-queue
+       linkage. A notification that had already picked us would die with
+       us, so give it to the next waiter. */
+    if (pth_cond_unpark(cond))
+        pth_cond_wake(cond, FALSE);
+
     /* re-acquire mutex when pth_cond_await() is cancelled
        in order to restore the condition variable semantics */
     pth_mutex_acquire(mutex, FALSE, NULL);
-
-    /* unpark us if we are still enqueued (otherwise a later notifier
-       would touch our freed thread control block) */
-    pth_spin_lock(&cond->cn_lock);
-    if (pth_waitq_remove(&cond->cn_waitq, pth_current))
-        cond->cn_waiters--;
-    pth_spin_unlock(&cond->cn_lock);
     return;
 }
 
@@ -558,7 +652,7 @@ int pth_cond_await(pth_cond_t *cond, pth_mutex_t *mutex, pth_event_t ev_extra)
     static pth_key_t ev_key = PTH_KEY_INIT;
     void *cleanvec[2];
     pth_event_t ev;
-    int wait_error;
+    int wait_error, granted;
 
     /* consistency checks */
     if (cond == NULL || mutex == NULL)
@@ -591,10 +685,10 @@ int pth_cond_await(pth_cond_t *cond, pth_mutex_t *mutex, pth_event_t ev_extra)
 
     /* if we were woken through the extra event(s) only, unpark ourselves
        (no-op if a notifier already dequeued us) */
-    pth_spin_lock(&cond->cn_lock);
-    if (pth_waitq_remove(&cond->cn_waitq, pth_current))
-        cond->cn_waiters--;
-    pth_spin_unlock(&cond->cn_lock);
+    granted = pth_cond_unpark(cond);
+    /* A failed wait reports no wakeup, so it must not swallow one. */
+    if (wait_error && granted)
+        pth_cond_wake(cond, FALSE);
 
     /* Restore ownership before reporting a failed event registration. */
     pth_mutex_acquire(mutex, FALSE, NULL);
@@ -606,7 +700,6 @@ int pth_cond_await(pth_cond_t *cond, pth_mutex_t *mutex, pth_event_t ev_extra)
 
 int pth_cond_notify(pth_cond_t *cond, int broadcast)
 {
-    pth_t w;
     int wokelocal;
 
     /* consistency checks */
@@ -615,23 +708,8 @@ int pth_cond_notify(pth_cond_t *cond, int broadcast)
     if (!(pth_atomic_load(&cond->cn_state) & PTH_COND_INITIALIZED))
         return pth_error(FALSE, EDEADLK);
 
-    /* dequeue one (or all) waiters and hand each a directed wakeup;
-       notifying without waiters is a no-op (POSIX semantics) */
-    wokelocal = FALSE;
-    for (;;) {
-        pth_spin_lock(&cond->cn_lock);
-        w = pth_waitq_shift(&cond->cn_waitq);
-        if (w != NULL)
-            cond->cn_waiters--;
-        pth_spin_unlock(&cond->cn_lock);
-        if (w == NULL)
-            break;
-        pth_gsched_wake(w->sched_home, w, w->wq_event);
-        if (w->sched_home == pth_gsched_active)
-            wokelocal = TRUE;
-        if (!broadcast)
-            break;
-    }
+    /* notifying without waiters is a no-op (POSIX semantics) */
+    wokelocal = pth_cond_wake(cond, broadcast);
 
     /* Compatibility with original GNU Pth scheduling semantics.  This eager
        yield can make a waiter run while the notifying thread still holds the

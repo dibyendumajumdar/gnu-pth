@@ -1622,6 +1622,11 @@ returns C<FALSE> with C<errno> set to C<EBUSY>.
 If registration of an extra event fails, the call returns C<FALSE> with
 the registration error in C<errno>. The same applies to pth_rwlock_acquire(3).
 
+A release can select the caller at the moment an extra event occurs. The
+release then takes precedence. The call acquires the mutex and returns
+C<TRUE>, although the status of the extra event shows that it occurred.
+The same applies to pth_rwlock_acquire(3).
+
 =item int B<pth_mutex_release>(pth_mutex_t *I<mutex>);
 
 This decrements the recursion locking count on I<mutex> and when it is zero it

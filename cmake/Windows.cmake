@@ -135,7 +135,7 @@ if(PTH_BUILD_TESTS)
         add_test(NAME test_cancel_mp COMMAND test_cancel_mp)
         set_tests_properties(test_cancel_mp PROPERTIES TIMEOUT 30)
         list(APPEND win_tests test_mpsched test_join_mp test_mutexfair_mp
-             test_msgport_mp test_syncstress test_windows_mp
+             test_msgport_mp test_syncstress test_windows_mp test_windows_wakerace
              test_suspend_mp test_cancelblock_mp test_once_mp test_oncecancel_mp)
     endif()
     foreach(test IN LISTS win_tests)

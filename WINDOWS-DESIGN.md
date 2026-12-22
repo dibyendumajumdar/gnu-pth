@@ -482,11 +482,83 @@ the first release.
 
 | Phase | Scope | Priority |
 | --- | --- | --- |
-| 7 | Correct disabled cancellation and registration error handling, with regression tests | High |
-| 8 | Audit cross-scheduler wakeup lifetimes and cancellation races | High |
+| 7 | Correct disabled cancellation and registration error handling, with regression tests | Done |
+| 8 | Audit cross-scheduler wakeup lifetimes and cancellation races | Done |
 | 9 | Test socket scaling, resource exhaustion and endurance | Medium |
 | 10 | Measure contention, timer granularity and wake latency | Medium |
 | 11 | Verify compatibility, hosted CI and release documentation | Medium |
+
+## 7. Follow-up status
+
+### Phase 7
+
+Commit `b00a36a` resolved both reproduced correctness issues. A disabled
+cancellation request stays pending without ending waits. A failed event
+registration is reported by `pth_cond_await`, `pth_mutex_acquire` and
+`pth_rwlock_acquire` after their queues and locks are restored.
+
+### Phase 8: wakeup lifetimes
+
+The audit of queued wakeups confirmed the risk and found a second fault
+with the same cause. Both are in shared code and affect Unix too.
+
+A releaser or notifier takes a waiter off the primitive's queue, then
+posts a wake message. The waiter can leave first, through its extra
+event, cancellation or a failed registration.
+
+1. **Use after free.** The message carried the waiter's event pointer.
+   If the waiter exited before delivery, `pth_gsched_drain` wrote to its
+   freed static event. The sender also read the waiter's control block
+   after dropping the lock. AddressSanitizer reports the write on Linux
+   for commit `b00a36a`, in a single-scheduler run.
+2. **Lost wakeup.** The departing waiter discarded the wakeup. With the
+   default barging mutex and with read-write locks, the lock was then
+   free while later waiters stayed parked. A cancelled condition waiter
+   likewise swallowed a notification.
+
+The wake message now names only the thread. The home scheduler owns the
+event pointer and clears it when the wait ends. `pth_waitq_settle` ends
+every wait under the primitive's lock. It reports whether a waker had
+dequeued the thread, and counts the message as stale if it has not yet
+arrived. The drain discards that many messages for the thread before
+marking an event. A freed control block with stale messages outstanding
+is kept until the last one is drained. The counters belong to the home
+scheduler's OS thread and need no atomic operations.
+
+A dequeued waiter now uses its wakeup or passes it on.
+
+- `pth_mutex_acquire` and `pth_rwlock_acquire` contend for the lock
+  instead of returning `EINTR`. They can therefore succeed although the
+  extra event also occurred. `pth.pod` documents this.
+- A cancelled or failed mutex or read-write lock waiter wakes the next
+  waiter if the lock is free.
+- A cancelled or failed condition waiter notifies one other waiter.
+  Its cleanup handler now leaves the condition queue before it parks
+  on the mutex. The old order linked one thread into two queues.
+
+`test_sync` reproduces the lost wakeup for all three primitives on one
+scheduler, on every platform. `test_windows_wakerace` uses an event
+callback in the waiter's scheduler to time a remote release between the
+inbox drain and the waiter's dispatch. It covers the timeout path for
+mutexes and read-write locks, with joinable and detached waiters. Both
+tests fail on commit `b00a36a`.
+
+Verified after the change: Windows 20/20 M:N tests in Debug and Release
+and 8/8 single-scheduler tests. WSL 21/21 epoll, 21/21 poll and 7/7
+single-scheduler tests, 20/20 under AddressSanitizer, and
+`test_syncstress`, `test_sync`, `test_cancelblock_mp` and `test_join_mp`
+under ThreadSanitizer.
+
+Remaining limits, left for later phases:
+
+- A wake message is allocated with `malloc`. If that fails the wakeup
+  is lost, as before, and the stale count for that thread no longer
+  balances. Phase 9 should make wake delivery free of allocation.
+- Asynchronous cancellation runs the condition cleanup handler in the
+  scheduler's context. If the mutex is contended there, the handler
+  tries to park. This predates the port and is not addressed here.
+- A worker that has run dry does not drain messages posted after its
+  exit. Messages and control blocks held for them are not reclaimed.
 
 ## References
 

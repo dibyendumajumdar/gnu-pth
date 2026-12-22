@@ -144,6 +144,79 @@ static void *disabled_waiter(void *arg)
     return NULL;
 }
 
+/* --- a waiter cancelled after its wakeup was issued must pass it on --- */
+enum { GRANT_MUTEX, GRANT_RWLOCK, GRANT_COND, GRANT_KINDS };
+static pth_mutex_t grant_mx = PTH_MUTEX_INIT;
+static pth_rwlock_t grant_rw = PTH_RWLOCK_INIT;
+static pth_mutex_t grant_cmx = PTH_MUTEX_INIT;
+static pth_cond_t grant_cv = PTH_COND_INIT;
+
+static void *grant_victim(void *arg)
+{
+    pth_cancel_state(PTH_CANCEL_ENABLE | PTH_CANCEL_ASYNCHRONOUS, NULL);
+    switch ((int)(intptr_t)arg) {
+    case GRANT_MUTEX:
+        pth_mutex_acquire(&grant_mx, FALSE, NULL);
+        break;
+    case GRANT_RWLOCK:
+        pth_rwlock_acquire(&grant_rw, PTH_RWLOCK_RW, FALSE, NULL);
+        break;
+    default:
+        pth_mutex_acquire(&grant_cmx, FALSE, NULL);
+        pth_cond_await(&grant_cv, &grant_cmx, NULL);
+    }
+    return NULL;
+}
+
+/* The timer only bounds a failure. It must not be what ends the wait. */
+static void *grant_heir(void *arg)
+{
+    pth_event_t ev = pth_event(PTH_EVENT_TIME, pth_timeout(2, 0));
+    int ok;
+    switch ((int)(intptr_t)arg) {
+    case GRANT_MUTEX:
+        ok = pth_mutex_acquire(&grant_mx, FALSE, ev) && pth_mutex_release(&grant_mx);
+        break;
+    case GRANT_RWLOCK:
+        ok = pth_rwlock_acquire(&grant_rw, PTH_RWLOCK_RD, FALSE, ev) &&
+             pth_rwlock_release(&grant_rw);
+        break;
+    default:
+        pth_mutex_acquire(&grant_cmx, FALSE, NULL);
+        ok = pth_cond_await(&grant_cv, &grant_cmx, ev) &&
+             pth_event_status(ev) == PTH_STATUS_PENDING;
+        pth_mutex_release(&grant_cmx);
+    }
+    pth_event_free(ev, PTH_FREE_THIS);
+    return ok ? arg : (void *)(intptr_t)-1;
+}
+
+/* Wake the first waiter, then cancel it before its scheduler delivers the
+   wakeup. The second waiter must still get its turn. */
+static int grant_passed_on(pth_attr_t attr, int kind)
+{
+    void *arg = (void *)(intptr_t)kind, *result = NULL, *heir_result = NULL;
+    pth_t victim, heir;
+    int ok = TRUE;
+    if (kind == GRANT_MUTEX)
+        ok = pth_mutex_acquire(&grant_mx, FALSE, NULL);
+    else if (kind == GRANT_RWLOCK)
+        ok = pth_rwlock_acquire(&grant_rw, PTH_RWLOCK_RW, FALSE, NULL);
+    victim = pth_spawn(attr, grant_victim, arg);
+    ok = ok && victim && pth_yield(victim);
+    heir = pth_spawn(attr, grant_heir, arg);
+    ok = ok && heir && pth_yield(heir);
+    if (kind == GRANT_MUTEX)
+        ok = ok && pth_mutex_release(&grant_mx);
+    else if (kind == GRANT_RWLOCK)
+        ok = ok && pth_rwlock_release(&grant_rw);
+    else
+        ok = ok && pth_cond_notify(&grant_cv, FALSE);
+    return ok && pth_cancel(victim) &&
+           pth_join(heir, &heir_result) && heir_result == arg &&
+           pth_join(victim, &result) && result == PTH_CANCELED;
+}
+
 int main(int argc, char *argv[])
 {
     pth_t tid[NTHREADS];
@@ -219,6 +292,13 @@ int main(int argc, char *argv[])
         rc = waiter && pth_yield(waiter) && pth_cancel(waiter) &&
              pth_join(waiter, &result) && result == PTH_CANCELED;
         printf("disabled cancellation: %s\n", rc ? "OK" : "FAIL");
+        if (!rc) fails++;
+    }
+
+    for (i = 0; i < GRANT_KINDS; i++) {
+        static const char *names[] = { "mutex", "rwlock", "cond" };
+        rc = grant_passed_on(attr, i);
+        printf("cancelled %s wakeup passed on: %s\n", names[i], rc ? "OK" : "FAIL");
         if (!rc) fails++;
     }
 

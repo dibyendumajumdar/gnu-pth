@@ -175,7 +175,6 @@ struct pth_gmsg_st {
     struct pth_gmsg_st *next;   /* inbox linkage                          */
     int                 kind;   /* PTH_GMSG_*                             */
     pth_t               thread; /* subject thread                         */
-    pth_event_t         event;  /* PTH_GMSG_WAKE: event to mark occurred  */
     int                 sig;    /* PTH_GMSG_RAISE: signal number          */
 };
 #define PTH_GMSG_WAKE   1
@@ -324,7 +323,7 @@ static void pth_gsched_notify(pth_gsched_t *g)
 #endif
 }
 
-intern int pth_gsched_post(pth_gsched_t *g, int kind, pth_t t, pth_event_t ev)
+intern int pth_gsched_post(pth_gsched_t *g, int kind, pth_t t)
 {
     pth_gmsg_t *m;
     void *head;
@@ -333,7 +332,6 @@ intern int pth_gsched_post(pth_gsched_t *g, int kind, pth_t t, pth_event_t ev)
         return FALSE;
     m->kind   = kind;
     m->thread = t;
-    m->event  = ev;
     m->sig    = 0;
     do {
         head = pth_atomic_ptr_load(&g->inbox);
@@ -344,9 +342,12 @@ intern int pth_gsched_post(pth_gsched_t *g, int kind, pth_t t, pth_event_t ev)
     return TRUE;
 }
 
-intern int pth_gsched_wake(pth_gsched_t *g, pth_t t, pth_event_t ev)
+/* Wake a thread just taken off a wait queue. The message names only the
+   thread: its event belongs to the home scheduler, which may have ended
+   the wait by the time the message is drained. */
+intern int pth_gsched_wake(pth_t t)
 {
-    return pth_gsched_post(g, PTH_GMSG_WAKE, t, ev);
+    return pth_gsched_post(t->sched_home, PTH_GMSG_WAKE, t);
 }
 
 #if PTH_HAVE_POSIX
@@ -360,7 +361,6 @@ intern int pth_gsched_post_raise(pth_gsched_t *g, pth_t t, int sig)
         return FALSE;
     m->kind   = PTH_GMSG_RAISE;
     m->thread = t;
-    m->event  = NULL;
     m->sig    = sig;
     do {
         head = pth_atomic_ptr_load(&g->inbox);
@@ -423,13 +423,18 @@ intern int pth_gsched_drain(pth_gsched_t *g)
     while (rev != NULL) {
         next = rev->next;
         if (rev->kind == PTH_GMSG_WAKE) {
-            /* mark the event as occurred; the event manager's cleanup
-               loop then moves the thread from the waiting queue to the
-               ready queue. A stale wakeup (waiter timed out and moved
-               on concurrently) at worst marks a static event that is
-               reset at its next use, which is harmless. */
-            if (rev->event != NULL)
-                rev->event->ev_status = PTH_STATUS_OCCURRED;
+            /* Mark the thread's parked event as occurred. The event
+               manager then moves it to the ready queue. A thread that
+               left its park first (timeout, cancellation, exit) has
+               counted this message as stale: discard it, and release
+               the control block if only this message kept it alive. */
+            pth_t w = rev->thread;
+            if (w->wq_stale > 0) {
+                if (--w->wq_stale == 0 && w->wq_zombie)
+                    pth_tcb_free(w);
+            }
+            else if (w->wq_event != NULL)
+                w->wq_event->ev_status = PTH_STATUS_OCCURRED;
         }
         else if (rev->kind == PTH_GMSG_SPAWN) {
             /* adopt a remotely spawned thread into our new queue */
@@ -770,7 +775,7 @@ intern void *pth_scheduler(void *dummy)
                 pth_spin_lock(&jt->join_lock);
                 jt->join_done = TRUE;
                 while ((jw = pth_waitq_shift(&jt->join_waitq)) != NULL)
-                    pth_gsched_wake(jw->sched_home, jw, jw->wq_event);
+                    pth_gsched_wake(jw);
                 pth_spin_unlock(&jt->join_lock);
             }
             g->current = NULL;
@@ -2782,7 +2787,7 @@ static int pth_worker_start(pth_gsched_t *g)
 static void pth_worker_stop(pth_gsched_t *g)
 {
 #if PTH_HAVE_POSIX
-    pth_gsched_post(g, PTH_GMSG_STOP, NULL, NULL);
+    pth_gsched_post(g, PTH_GMSG_STOP, NULL);
 #else
     pth_atomic_store(&g->stop_requested, TRUE);
     pth_gsched_notify(g);

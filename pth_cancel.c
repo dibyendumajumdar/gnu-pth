@@ -112,7 +112,7 @@ intern int pth_cancel_local(pth_t thread)
             pth_spin_lock(&thread->join_lock);
             thread->join_done = TRUE;
             while ((jw = pth_waitq_shift(&thread->join_waitq)) != NULL)
-                pth_gsched_wake(jw->sched_home, jw, jw->wq_event);
+                pth_gsched_wake(jw);
             pth_spin_unlock(&thread->join_lock);
         }
     }
@@ -137,7 +137,7 @@ int pth_cancel(pth_t thread)
            a request, not a synchronous kill). For a *detached* target that may
            already have exited, this is inherently racy, exactly as in POSIX;
            the home scheduler re-validates the thread before acting. */
-        if (!pth_gsched_post(thread->sched_home, PTH_GMSG_CANCEL, thread, NULL))
+        if (!pth_gsched_post(thread->sched_home, PTH_GMSG_CANCEL, thread))
             return pth_error(FALSE, EAGAIN);
         return TRUE;
     }
@@ -186,7 +186,7 @@ int pth_abort(pth_t thread)
        cancelstate here would race the target scheduler). sched_home is
        immutable, so the check is safe. */
     if (thread->sched_home != pth_gsched_active) {
-        if (!pth_gsched_post(thread->sched_home, PTH_GMSG_ABORT, thread, NULL))
+        if (!pth_gsched_post(thread->sched_home, PTH_GMSG_ABORT, thread))
             return pth_error(FALSE, EAGAIN);
         return TRUE;
     }

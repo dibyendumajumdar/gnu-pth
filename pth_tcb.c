@@ -45,6 +45,9 @@ struct pth_st {
     /* wait-queue linkage (parked on a sync primitive; guarded by its spinlock) */
     pth_t          wq_next;              /* next thread in primitive wait queue         */
     pth_event_t    wq_event;             /* event to mark occurred upon wakeup          */
+    /* Both are touched by the home scheduler's OS thread only. */
+    int            wq_stale;             /* wakeups still due for parks already left    */
+    int            wq_zombie;            /* freed, but kept until those wakeups arrive  */
 
     /* standard thread control block ingredients */
     int            prio;                 /* base priority of thread                     */
@@ -130,6 +133,8 @@ intern pth_t pth_tcb_alloc(unsigned int stacksize, void *stackaddr)
     t->sched_home = NULL;
     t->wq_next    = NULL;
     t->wq_event   = NULL;
+    t->wq_stale   = 0;
+    t->wq_zombie  = FALSE;
     pth_spin_init(&t->join_lock);
     pth_waitq_init(&t->join_waitq);
     t->join_done  = FALSE;
@@ -170,13 +175,21 @@ intern void pth_tcb_free(pth_t t)
 #if PTH_HAVE_POSIX
     if (t->stack != NULL && !t->stackloan)
         free(t->stack);
+    t->stack = NULL;
 #else
     pth_fiber_release(t);
 #endif
-    if (t->data_value != NULL)
-        free(t->data_value);
+    free(t->data_value);
+    t->data_value = NULL;
     if (t->cleanups != NULL)
         pth_cleanup_popall(t, FALSE);
+    /* A waker that dequeued this thread still holds its address until the
+       wakeup message is drained (see pth_waitq_settle). Keep the bare
+       control block until then. The drain calls us again. */
+    if (t->wq_stale > 0) {
+        t->wq_zombie = TRUE;
+        return;
+    }
     free(t);
     return;
 }
