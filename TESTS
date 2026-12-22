@@ -9,6 +9,10 @@
   TESTS
   =====
 
+  NOTE: This is an upstream GNU Pth 2.0.7 record, kept unchanged.
+  The pthread emulation and syscall mapping it relies on were removed.
+  See README and INSTALL for the current state of this fork.
+
   GNU Pth was successfully tested with the following real-world
   applications (which are not just trivial sample applications unlike
   the shipped test_xxx programs):

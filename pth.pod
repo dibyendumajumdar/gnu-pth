@@ -102,7 +102,9 @@ pth_event_concat,
 pth_event_isolate,
 pth_event_walk,
 pth_event_status,
-pth_event_free.
+pth_event_free,
+pth_socket_event,
+pth_socket_close.
 
 =item B<Key-Based Storage>
 
@@ -205,8 +207,8 @@ pth_sendto.
  |  __/| |_| | | |          the absurd can achieve
  |_|    \__|_| |_|          the impossible.''
 
-B<Pth> is a very portable POSIX/ANSI-C based library for Unix platforms which
-provides non-preemptive priority-based scheduling for multiple threads of
+B<Pth> is a POSIX/ANSI-C based library for Linux, FreeBSD, macOS (x86_64
+and arm64) and native Windows x64 which provides non-preemptive priority-based scheduling for multiple threads of
 execution (aka `multithreading') inside event-driven applications. All threads
 run in the same address space of the application process, but each thread has
 its own individual program counter, run-time stack, signal mask and C<errno>
@@ -468,9 +470,9 @@ points:
 
 B<Pth provides maximum portability, but NOT the fanciest features>.
 
-This is, because it uses a nifty and portable POSIX/ANSI-C approach for
-thread creation (and this way doesn't require any platform dependent
-assembler hacks) and schedules the threads in non-preemptive way (which
+This is, because it uses a portable POSIX/ANSI-C approach for thread
+creation where the platform has one (makecontext(2); elsewhere a small
+vendored assembler context switch or Windows fibers) and schedules the threads in non-preemptive way (which
 doesn't require unportable facilities like C<SIGVTALRM>). On the other
 hand, this way not all fancy threading features can be implemented.
 Nevertheless the available facilities are enough to provide a robust and
@@ -505,18 +507,19 @@ possibility. Especially this means that under B<Pth> more existing
 third-party libraries can be used without side-effects than it's the case
 for other threading systems.
 
+This holds for a single scheduler only. Once pth_mp_init(3) has started
+further schedulers, threads on different schedulers run in parallel, and
+code they share must be safe for real concurrent use.
+
 =item B<o>
 
-B<Pth doesn't require any kernel support, but can NOT
-benefit from multiprocessor machines>.
+B<Pth doesn't require any kernel support, and a single scheduler does
+NOT benefit from multiprocessor machines>.
 
-This means that B<Pth> runs on almost all Unix kernels, because the
-kernel does not need to be aware of the B<Pth> threads (because they
-are implemented entirely in user-space). On the other hand, it cannot
-benefit from the existence of multiprocessors, because for this, kernel
-support would be needed. In practice, this is no problem, because
-multiprocessor systems are rare, and portability is almost more
-important than highest concurrency.
+The kernel does not need to be aware of the B<Pth> threads, because they
+are implemented entirely in user-space. A single scheduler therefore
+uses one processor. To use several, start more schedulers with
+pth_mp_init(3); see L<"Multi-Scheduler Threading (M:N)">.
 
 =back
 
@@ -547,8 +550,8 @@ removes the thread with the highest priority only. It then increases the
 priority of all remaining threads by 1, to prevent them from `starving'.
 
 The thread which was removed from the B<READY> queue is the new
-B<RUNNING> thread (there is always just one B<RUNNING> thread, of
-course). The B<RUNNING> thread is assigned execution control. After
+B<RUNNING> thread (there is always just one B<RUNNING> thread per
+scheduler). The B<RUNNING> thread is assigned execution control. After
 this thread yields execution (either explicitly by yielding execution
 or implicitly by calling a function which would block) there are three
 possibilities: Either it has terminated, then it is moved to the B<DEAD>
@@ -589,7 +592,7 @@ By default B<Pth> runs all threads on a single operating-system thread with a
 single cooperative scheduler, so threads never execute in parallel -- only one
 runs at any instant. When the library is built with multi-scheduler support
 (the C<PTH_MP> build option), an application may instead run I<N> independent
-schedulers, each on its own OS thread (pthread), so that up to I<N> B<Pth>
+schedulers, each on its own OS thread (a pthread, or a C11 thread on Windows), so that up to I<N> B<Pth>
 threads run truly in parallel on a multiprocessor. This is an B<M:N> threading
 model: M lightweight B<Pth> threads are multiplexed onto N OS threads.
 
@@ -621,7 +624,7 @@ scheduler's threads under M:N, not a process-wide total.
 Applications that do not call C<pth_mp_init>(3) see no change: the single
 scheduler is scheduler 0 and everything behaves exactly as before. The library
 is source-compatible; only the layout of the public synchronization structures
-changed (so the version was bumped and clients must recompile).
+changed, so clients must be recompiled.
 
 =head1 APPLICATION PROGRAMMING INTERFACE (API)
 
@@ -665,7 +668,12 @@ terminates the process). The pth_kill() return immediately with a return
 code of C<FALSE> if it is not called from within the main thread. Else it
 kills the threading system and returns C<TRUE>.
 
-=item long B<pth_ctrl>(unsigned long I<query>, ...);
+Under M:N both forms cover the threads of scheduler 0 only. Join the
+threads on the other schedulers and call pth_mp_shutdown(3) first. On
+native Windows pth_kill() fails with C<EBUSY> while more than one
+scheduler exists.
+
+=item pth_ctrl_t B<pth_ctrl>(unsigned long I<query>, ...);
 
 This is a generalized query/control function for the B<Pth> library.  The
 argument I<query> is a bitmask formed out of one or more C<PTH_CTRL_>I<XXXX>
@@ -694,7 +702,7 @@ C<PTH_CTRL_GETTHREADS_RUNNING> for the number of running threads
 the number of threads in the waiting queue (threads waiting for
 events), C<PTH_CTRL_GETTHREADS_SUSPENDED> for the number of
 threads in the suspended queue (threads waiting to be resumed) and
-C<PTH_CTRL_GETTHREADS_DEAD> for the number of threads in the new queue
+C<PTH_CTRL_GETTHREADS_DEAD> for the number of threads in the dead queue
 (terminated threads waiting for a join).
 
 =item C<PTH_CTRL_GETAVLOAD>
@@ -718,7 +726,10 @@ C<PTH_PRIO_MAX>) of the given thread.
 
 This requires a second argument of type `C<pth_t>' which identifies a
 thread. It returns the name of the given thread, i.e., the return value of
-pth_ctrl(3) should be casted to a `C<char *>'.
+pth_ctrl(3) should be casted to a `C<char *>'. The return type
+C<pth_ctrl_t> is C<long> on POSIX platforms and C<intptr_t> on native
+Windows, where a C<long> cannot hold a pointer; do not store the result
+in a C<long> there.
 
 =item C<PTH_CTRL_DUMPSTATE>
 
@@ -764,14 +775,16 @@ scheduler.
 =item int B<pth_mp_init>(int I<nschedulers>);
 
 This starts multi-scheduler mode with I<nschedulers> independent schedulers,
-each running on its own OS thread, and must be called (once) from the main
+each running on its own OS thread, and must be called from the main
 thread after C<pth_init>(3) (or in place of the implicit initialization).
 C<pth_init()> is equivalent to C<pth_mp_init(1)>. Scheduler 0 is the calling
 (main) thread's scheduler; the other I<nschedulers>-1 are created as new OS
 threads. It returns C<TRUE> on success and C<FALSE> with C<errno> set on error
 (C<EINVAL> for an out-of-range count, C<EPERM> if not called from the primary
 scheduler, C<ENOSYS> if the library was built without C<PTH_MP> and
-I<nschedulers> is not 1).
+I<nschedulers> is not 1, C<ENOMEM> or C<EAGAIN> if a scheduler could not be
+started). At most 64 schedulers are supported. A later call with a larger
+count starts only the missing schedulers.
 
 =item int B<pth_mp_shutdown>(void);
 
@@ -925,7 +938,7 @@ attribute objects to pre-configure attributes for to be spawned threads.
 This initializes an attribute object I<attr> to the default values:
 C<PTH_ATTR_PRIO> := C<PTH_PRIO_STD>, C<PTH_ATTR_NAME> := `C<unknown>',
 C<PTH_ATTR_DISPATCHES> := C<0>, C<PTH_ATTR_JOINABLE> := C<TRUE>,
-C<PTH_ATTR_CANCELSTATE> := C<PTH_CANCEL_DEFAULT>,
+C<PTH_ATTR_CANCEL_STATE> := C<PTH_CANCEL_DEFAULT>,
 C<PTH_ATTR_STACK_SIZE> := 64*1024 and
 C<PTH_ATTR_STACK_ADDR> := C<NULL>. All other C<PTH_ATTR_*> attributes are
 read-only attributes and don't receive default values in I<attr>, because they
@@ -1189,17 +1202,11 @@ I<usec> to the current time.
 
 =item Sfdisc_t *B<pth_sfiodisc>(void);
 
-This functions is always available, but only reasonably usable when B<Pth>
-was built with B<Sfio> support (C<--with-sfio> option) and C<PTH_EXT_SFIO> is
-then defined by C<pth.h>. It is useful for applications which want to use the
-comprehensive B<Sfio> I/O library with the B<Pth> threading library. Then this
-function can be used to get an B<Sfio> discipline structure (C<Sfdisc_t>)
-which can be pushed onto B<Sfio> streams (C<Sfio_t>) in order to let this
-stream use pth_read(3)/pth_write(2) instead of read(2)/write(2). The benefit
-is that this way I/O on the B<Sfio> stream does only block the current thread
-instead of the whole process. The application has to free(3) the C<Sfdisc_t>
-structure when it is no longer needed. The Sfio package can be found at
-http://www.research.att.com/sw/tools/sfio/.
+B<Sfio> support is not built in this version: C<PTH_EXT_SFIO> is always 0
+and this function always fails with C<ENOSYS>. It is declared on POSIX
+platforms only and is kept for source compatibility. It used to return an
+B<Sfio> discipline structure (C<Sfdisc_t>) which let an B<Sfio> stream use
+pth_read(3)/pth_write(3) instead of read(2)/write(2).
 
 =back
 
@@ -1282,8 +1289,12 @@ available:
 This is a file descriptor event. One or more of C<PTH_UNTIL_FD_READABLE>,
 C<PTH_UNTIL_FD_WRITEABLE> or C<PTH_UNTIL_FD_EXCEPTION> have to be OR-ed into
 I<spec> to specify on which state of the file descriptor you want to wait.  The
-file descriptor itself has to be given as an additional argument.  Example:
-`C<pth_event(PTH_EVENT_FD|PTH_UNTIL_FD_READABLE, fd)>'.
+file descriptor itself has to be given as an additional argument of type
+C<pth_socket_t> (C<int> on POSIX platforms, C<SOCKET> on native Windows, where
+pth_socket_event(3) is the safer way to create this event).  Example:
+`C<pth_event(PTH_EVENT_FD|PTH_UNTIL_FD_READABLE, fd)>'. A library built with
+the select(2) backend (C<PTH_SCHED_POLL=OFF>) rejects descriptors at or above
+C<FD_SETSIZE> with C<EBADF>.
 
 =item C<PTH_EVENT_SELECT>
 
@@ -1312,7 +1323,7 @@ the second additional argument. Keep in mind that the B<Pth> scheduler doesn't
 block signals automatically.  So when you want to wait for a signal with this
 event you've to block it via sigprocmask(2) or it will be delivered without
 your notice. Example: `C<sigemptyset(&set); sigaddset(&set, SIGINT);
-pth_event(PTH_EVENT_SIG, &set, &sig);>'.
+pth_event(PTH_EVENT_SIGS, &set, &sig);>'.
 
 =item C<PTH_EVENT_TIME>
 
@@ -1390,7 +1401,7 @@ This isolates the event I<ev> from possibly appended events in the event ring.
 When in I<ev> only one event exists, this returns C<NULL>. When remaining
 events exists, they form a new event ring which is returned.
 
-=item pth_event_t B<pth_event_walk>(pth_event_t I<ev>, int I<direction>);
+=item pth_event_t B<pth_event_walk>(pth_event_t I<ev>, unsigned int I<direction>);
 
 This walks to the next (when I<direction> is C<PTH_WALK_NEXT>) or previews
 (when I<direction> is C<PTH_WALK_PREV>) event in the event ring I<ev> and
@@ -1531,7 +1542,7 @@ situations inside the threading environment.
 
 =over 4
 
-=item int B<pth_atfork_push>(void (*I<prepare>)(void *), void (*)(void *I<parent>), void (*)(void *I<child>), void *I<arg>);
+=item int B<pth_atfork_push>(void (*I<prepare>)(void *), void (*I<parent>)(void *), void (*I<child>)(void *), void *I<arg>);
 
 This function declares forking handlers to be called before and after
 pth_fork(3), in the context of the thread that called pth_fork(3). The
@@ -1561,7 +1572,7 @@ while in the child process all threads are gone except for the scheduler and
 the calling thread. When you really want to duplicate all threads in the
 current process you should use fork(2) directly. But this is usually not
 reasonable. Additionally this function takes care of forking handlers as
-established by pth_fork_push(3).
+established by pth_atfork_push(3).
 
 =back
 
@@ -1573,7 +1584,9 @@ and barriers (B<barrier>). Keep in mind that in a non-preemptive threading
 system like B<Pth> this might sound unnecessary at the first look, because a
 thread isn't interrupted by the system. Actually when you have a critical code
 section which doesn't contain any pth_xxx() functions, you don't need any
-mutex to protect it, of course.
+mutex to protect it, of course. That is true only while a single scheduler
+runs: after pth_mp_init(3) has started more, data shared between threads on
+different schedulers always needs one.
 
 But when your critical code section contains any pth_xxx() function the chance
 is high that these temporarily switch to the scheduler. And this way other
@@ -1746,7 +1759,7 @@ instead of C<TRUE>. These are the only errors possible.
 
 This function destroys the user-space context in I<uctx>. The run-time
 stack associated with the user-space context is deallocated only if it
-was not given by the application (see I<sk_addr> of pth_uctx_create(3)).
+was not given by the application (see I<sk_addr> of pth_uctx_make(3)).
 If I<uctx> is C<NULL>, C<FALSE> is returned instead of C<TRUE>. This is
 the only error possible.
 
@@ -1767,8 +1780,12 @@ Winsock dependency and the C<PTH_MP> definition when enabled.
  Cooperative TCP and UDP       Supported
  Select and signal events      Fail with ENOSYS
  User-supplied stack address   Fails with ENOSYS
+ pth_nap, pth_sleep, pth_usleep Supported
  POSIX file and pipe I/O       Unavailable
  fork and POSIX signals        Unavailable
+ pth_raise, pth_fdmode         Unavailable
+ pth_waitpid, pth_system       Unavailable
+ User-space contexts (pth_uctx) Unavailable
 
 The port requires Windows 10 or newer on x64 and is built as a static
 library with MSVC from Visual Studio 2022 17.8 or newer.
@@ -1847,7 +1864,7 @@ usually only uses the I/O event on I<rfds>, I<wfds> and I<efds> to awake. With
 this function any number of extra events can be used to awake the current
 thread (remember that I<ev> actually is an event I<ring>).
 
-=item int B<pth_poll_ev>(struct pollfd *I<fds>, unsigned int I<nfd>, int I<timeout>, pth_event_t I<ev>);
+=item int B<pth_poll_ev>(struct pollfd *I<fds>, nfds_t I<nfd>, int I<timeout>, pth_event_t I<ev>);
 
 This is equal to pth_poll(3) (see below), but has an additional event argument
 I<ev>. When pth_poll(3) suspends the current threads execution it usually only
@@ -2037,7 +2054,7 @@ lower-resolution C<struct timeval> and that a signal mask is specified
 which is temporarily set while waiting for input. For more details about
 the arguments and return code semantics see pselect(2) and select(2).
 
-=item int B<pth_poll>(struct pollfd *I<fds>, unsigned int I<nfd>, int I<timeout>);
+=item int B<pth_poll>(struct pollfd *I<fds>, nfds_t I<nfd>, int I<timeout>);
 
 This is a variant of the SysV poll(2) function. It examines the I/O
 descriptors which are passed in the array I<fds> to see if some of them are
@@ -2132,11 +2149,16 @@ listening on TCP port 12345 and displaying the current time to the
 socket when a connection was established. For each incoming connection a
 thread is spawned. Additionally, to see more multithreading, a useless
 ticker thread runs simultaneously which outputs the current time to
-C<stderr> every 5 seconds. The example contains I<no> error checking and
-is I<only> intended to show you the look and feel of B<Pth>.
+C<stdout> every 5 seconds. The example contains I<no> error checking and
+is I<only> intended to show you the look and feel of B<Pth>. It is for
+POSIX platforms; C<test_windows_netio.c> in the source tree shows the
+native Windows socket calls.
 
  #include <stdio.h>
  #include <stdlib.h>
+ #include <stdint.h>
+ #include <string.h>
+ #include <time.h>
  #include <errno.h>
  #include <sys/types.h>
  #include <sys/socket.h>
@@ -2152,7 +2174,7 @@ is I<only> intended to show you the look and feel of B<Pth>.
  /* the socket connection handler thread */
  static void *handler(void *_arg)
  {
-     int fd = (int)_arg;
+     int fd = (int)(intptr_t)_arg;
      time_t now;
      char *ct;
 
@@ -2163,7 +2185,7 @@ is I<only> intended to show you the look and feel of B<Pth>.
      return NULL;
  }
 
- /* the stderr time ticker thread */
+ /* the time ticker thread */
  static void *ticker(void *_arg)
  {
      time_t now;
@@ -2187,7 +2209,7 @@ is I<only> intended to show you the look and feel of B<Pth>.
      struct sockaddr_in sar;
      struct protoent *pe;
      struct sockaddr_in peer_addr;
-     int peer_len;
+     socklen_t peer_len;
      int sa, sw;
      int port;
 
@@ -2212,285 +2234,59 @@ is I<only> intended to show you the look and feel of B<Pth>.
      for (;;) {
          peer_len = sizeof(peer_addr);
          sw = pth_accept(sa, (struct sockaddr *)&peer_addr, &peer_len);
-         pth_spawn(attr, handler, (void *)sw);
+         pth_spawn(attr, handler, (void *)(intptr_t)sw);
      }
  }
 
 =head1 BUILD ENVIRONMENTS
 
-In this section we will discuss the canonical ways to establish the build
-environment for a B<Pth> based program. The possibilities supported by B<Pth>
-range from very simple environments to rather complex ones.
+B<Pth> is built and installed with CMake; see the C<INSTALL> file. The
+Autoconf build of earlier versions, the C<pth-config> script and the
+C<pth.m4> macro file no longer exist. A program can be built against
+B<Pth> in three ways.
 
-=head2 Manual Build Environment (Novice)
+=head2 pkg-config (POSIX platforms)
 
-As a first example, assume we have the above test program staying in the
-source file C<foo.c>. Then we can create a very simple build environment by
-just adding the following C<Makefile>:
+The installation provides a C<pth.pc> file. Assuming the example above is
+in C<foo.c>:
 
- $ vi Makefile
- | CC      = cc
- | CFLAGS  = `pth-config --cflags`
- | LDFLAGS = `pth-config --ldflags`
- | LIBS    = `pth-config --libs`
- |
- | all: foo
- | foo: foo.o
- |     $(CC) $(LDFLAGS) -o foo foo.o $(LIBS)
- | foo.o: foo.c
- |     $(CC) $(CFLAGS) -c foo.c
- | clean:
- |     rm -f foo foo.o
+ CC      = cc
+ CFLAGS  = `pkg-config --cflags pth`
+ LIBS    = `pkg-config --libs pth`
 
-This imports the necessary compiler and linker flags on-the-fly from the
-B<Pth> installation via its C<pth-config> program. This approach is
-straight-forward and works fine for small projects.
+ foo: foo.o
+     $(CC) -o foo foo.o $(LIBS)
+ foo.o: foo.c
+     $(CC) $(CFLAGS) -c foo.c
 
-=head2 Autoconf Build Environment (Advanced)
+When linking against a static C<libpth.a> that was built with C<PTH_MP>
+(the default), use C<pkg-config --static --libs pth>, which adds
+C<-pthread>.
 
-The previous approach is simple but inflexible. First, to speed up
-building, it would be nice to not expand the compiler and linker flags
-every time the compiler is started. Second, it would be useful to
-also be able to build against uninstalled B<Pth>, that is, against
-a B<Pth> source tree which was just configured and built, but not
-installed. Third, it would be also useful to allow checking of the
-B<Pth> version to make sure it is at least a minimum required version.
-And finally, it would be also great to make sure B<Pth> works correctly
-by first performing some sanity compile and run-time checks. All this
-can be done if we use GNU B<autoconf> and the C<AC_CHECK_PTH> macro
-provided by B<Pth>. For this, we establish the following three files:
+=head2 CMake subdirectory (all platforms)
 
-First we again need the C<Makefile>, but this time it contains B<autoconf>
-placeholders and additional cleanup targets. And we create it under the name
-C<Makefile.in>, because it is now an input file for B<autoconf>:
+Place the B<Pth> source tree in a subdirectory of your project, here
+C<pth/>, and link the C<pth> target:
 
- $ vi Makefile.in
- | CC      = @CC@
- | CFLAGS  = @CFLAGS@
- | LDFLAGS = @LDFLAGS@
- | LIBS    = @LIBS@
- |
- | all: foo
- | foo: foo.o
- |     $(CC) $(LDFLAGS) -o foo foo.o $(LIBS)
- | foo.o: foo.c
- |     $(CC) $(CFLAGS) -c foo.c
- | clean:
- |     rm -f foo foo.o
- | distclean:
- |     rm -f foo foo.o
- |     rm -f config.log config.status config.cache
- |     rm -f Makefile
+ add_subdirectory(pth)
+ add_executable(foo foo.c)
+ target_link_libraries(foo PRIVATE pth)
 
-Because B<autoconf> generates additional files, we added a canonical
-C<distclean> target which cleans this up. Secondly, we wrote
-C<configure.ac>, a (minimal) B<autoconf> script specification:
+Set C<PTH_BUILD_TESTS> to C<OFF> beforehand to skip the test programs.
 
- $ vi configure.ac
- | AC_INIT(Makefile.in)
- | AC_CHECK_PTH(1.3.0)
- | AC_OUTPUT(Makefile)
+=head2 CMake package (native Windows)
 
-Then we let B<autoconf>'s C<aclocal> program generate for us an C<aclocal.m4>
-file containing B<Pth>'s C<AC_CHECK_PTH> macro. Then we generate the final
-C<configure> script out of this C<aclocal.m4> file and the C<configure.ac>
-file:
+The Windows installation and ZIP package export a CMake package:
 
- $ aclocal --acdir=`pth-config --acdir`
- $ autoconf
+ find_package(pth CONFIG REQUIRED)
+ add_executable(foo foo.c)
+ target_link_libraries(foo PRIVATE pth::pth)
 
-After these steps, the working directory should look similar to this:
-
- $ ls -l
- -rw-r--r--  1 rse  users    176 Nov  3 11:11 Makefile.in
- -rw-r--r--  1 rse  users  15314 Nov  3 11:16 aclocal.m4
- -rwxr-xr-x  1 rse  users  52045 Nov  3 11:16 configure
- -rw-r--r--  1 rse  users     63 Nov  3 11:11 configure.ac
- -rw-r--r--  1 rse  users   4227 Nov  3 11:11 foo.c
-
-If we now run C<configure> we get a correct C<Makefile> which
-immediately can be used to build C<foo> (assuming that B<Pth> is already
-installed somewhere, so that C<pth-config> is in C<$PATH>):
-
- $ ./configure
- creating cache ./config.cache
- checking for gcc... gcc
- checking whether the C compiler (gcc   ) works... yes
- checking whether the C compiler (gcc   ) is a cross-compiler... no
- checking whether we are using GNU C... yes
- checking whether gcc accepts -g... yes
- checking how to run the C preprocessor... gcc -E
- checking for GNU Pth... version 1.3.0, installed under /usr/local
- updating cache ./config.cache
- creating ./config.status
- creating Makefile
- rse@en1:/e/gnu/pth/ac
- $ make
- gcc -g -O2 -I/usr/local/include -c foo.c
- gcc -L/usr/local/lib -o foo foo.o -lpth
-
-If B<Pth> is installed in non-standard locations or C<pth-config>
-is not in C<$PATH>, one just has to drop the C<configure> script
-a note about the location by running C<configure> with the option
-C<--with-pth=>I<dir> (where I<dir> is the argument which was used with
-the C<--prefix> option when B<Pth> was installed).
-
-=head2 Autoconf Build Environment with Local Copy of Pth (Expert)
-
-Finally let us assume the C<foo> program stays under either a I<GPL> or
-I<LGPL> distribution license and we want to make it a stand-alone package for
-easier distribution and installation.  That is, we don't want to oblige the
-end-user to install B<Pth> just to allow our C<foo> package to
-compile. For this, it is a convenient practice to include the required
-libraries (here B<Pth>) into the source tree of the package (here C<foo>).
-B<Pth> ships with all necessary support to allow us to easily achieve this
-approach. Say, we want B<Pth> in a subdirectory named C<pth/> and this
-directory should be seamlessly integrated into the configuration and build
-process of C<foo>.
-
-First we again start with the C<Makefile.in>, but this time it is a more
-advanced version which supports subdirectory movement:
-
- $ vi Makefile.in
- | CC      = @CC@
- | CFLAGS  = @CFLAGS@
- | LDFLAGS = @LDFLAGS@
- | LIBS    = @LIBS@
- |
- | SUBDIRS = pth
- |
- | all: subdirs_all foo
- |
- | subdirs_all:
- |     @$(MAKE) $(MFLAGS) subdirs TARGET=all
- | subdirs_clean:
- |     @$(MAKE) $(MFLAGS) subdirs TARGET=clean
- | subdirs_distclean:
- |     @$(MAKE) $(MFLAGS) subdirs TARGET=distclean
- | subdirs:
- |     @for subdir in $(SUBDIRS); do \
- |         echo "===> $$subdir ($(TARGET))"; \
- |         (cd $$subdir; $(MAKE) $(MFLAGS) $(TARGET) || exit 1) || exit 1; \
- |         echo "<=== $$subdir"; \
- |     done
- |
- | foo: foo.o
- |     $(CC) $(LDFLAGS) -o foo foo.o $(LIBS)
- | foo.o: foo.c
- |     $(CC) $(CFLAGS) -c foo.c
- |
- | clean: subdirs_clean
- |     rm -f foo foo.o
- | distclean: subdirs_distclean
- |     rm -f foo foo.o
- |     rm -f config.log config.status config.cache
- |     rm -f Makefile
-
-Then we create a slightly different B<autoconf> script C<configure.ac>:
-
- $ vi configure.ac
- | AC_INIT(Makefile.in)
- | AC_CONFIG_AUX_DIR(pth)
- | AC_CHECK_PTH(1.3.0, subdir:pth --disable-tests)
- | AC_CONFIG_SUBDIRS(pth)
- | AC_OUTPUT(Makefile)
-
-Here we provided a default value for C<foo>'s C<--with-pth> option as the
-second argument to C<AC_CHECK_PTH> which indicates that B<Pth> can be found in
-the subdirectory named C<pth/>. Additionally we specified that the
-C<--disable-tests> option of B<Pth> should be passed to the C<pth/>
-subdirectory, because we need only to build the B<Pth> library itself. And we
-added a C<AC_CONFIG_SUBDIR> call which indicates to B<autoconf> that it should
-configure the C<pth/> subdirectory, too. The C<AC_CONFIG_AUX_DIR> directive
-was added just to make B<autoconf> happy, because it wants to find a
-C<install.sh> or C<shtool> script if C<AC_CONFIG_SUBDIRS> is used.
-
-Now we let B<autoconf>'s C<aclocal> program again generate for us an
-C<aclocal.m4> file with the contents of B<Pth>'s C<AC_CHECK_PTH> macro.
-Finally we generate the C<configure> script out of this C<aclocal.m4>
-file and the C<configure.ac> file.
-
- $ aclocal --acdir=`pth-config --acdir`
- $ autoconf
-
-Now we have to create the C<pth/> subdirectory itself. For this, we extract the
-B<Pth> distribution to the C<foo> source tree and just rename it to C<pth/>:
-
- $ gunzip <pth-X.Y.Z.tar.gz | tar xvf -
- $ mv pth-X.Y.Z pth
-
-Optionally to reduce the size of the C<pth/> subdirectory, we can strip down
-the B<Pth> sources to a minimum with the I<striptease> feature:
-
- $ cd pth
- $ ./configure
- $ make striptease
- $ cd ..
-
-After this the source tree of C<foo> should look similar to this:
-
- $ ls -l
- -rw-r--r--  1 rse  users    709 Nov  3 11:51 Makefile.in
- -rw-r--r--  1 rse  users  16431 Nov  3 12:20 aclocal.m4
- -rwxr-xr-x  1 rse  users  57403 Nov  3 12:21 configure
- -rw-r--r--  1 rse  users    129 Nov  3 12:21 configure.ac
- -rw-r--r--  1 rse  users   4227 Nov  3 11:11 foo.c
- drwxr-xr-x  2 rse  users   3584 Nov  3 12:36 pth
- $ ls -l pth/
- -rw-rw-r--  1 rse  users   26344 Nov  1 20:12 COPYING
- -rw-rw-r--  1 rse  users    2042 Nov  3 12:36 Makefile.in
- -rw-rw-r--  1 rse  users    3967 Nov  1 19:48 README
- -rw-rw-r--  1 rse  users     340 Nov  3 12:36 README.1st
- -rw-rw-r--  1 rse  users   28719 Oct 31 17:06 config.guess
- -rw-rw-r--  1 rse  users   24274 Aug 18 13:31 config.sub
- -rwxrwxr-x  1 rse  users  155141 Nov  3 12:36 configure
- -rw-rw-r--  1 rse  users  162021 Nov  3 12:36 pth.c
- -rw-rw-r--  1 rse  users   18687 Nov  2 15:19 pth.h.in
- -rw-rw-r--  1 rse  users    5251 Oct 31 12:46 pth_acdef.h.in
- -rw-rw-r--  1 rse  users    2120 Nov  1 11:27 pth_acmac.h.in
- -rw-rw-r--  1 rse  users    2323 Nov  1 11:27 pth_p.h.in
- -rw-rw-r--  1 rse  users     946 Nov  1 11:27 pth_vers.c
- -rw-rw-r--  1 rse  users   26848 Nov  1 11:27 pthread.c
- -rw-rw-r--  1 rse  users   18772 Nov  1 11:27 pthread.h.in
- -rwxrwxr-x  1 rse  users   26188 Nov  3 12:36 shtool
-
-Now when we configure and build the C<foo> package it looks similar to this:
-
- $ ./configure
- creating cache ./config.cache
- checking for gcc... gcc
- checking whether the C compiler (gcc   ) works... yes
- checking whether the C compiler (gcc   ) is a cross-compiler... no
- checking whether we are using GNU C... yes
- checking whether gcc accepts -g... yes
- checking how to run the C preprocessor... gcc -E
- checking for GNU Pth... version 1.3.0, local under pth
- updating cache ./config.cache
- creating ./config.status
- creating Makefile
- configuring in pth
- running /bin/sh ./configure  --enable-subdir --enable-batch
- --disable-tests --cache-file=.././config.cache --srcdir=.
- loading cache .././config.cache
- checking for gcc... (cached) gcc
- checking whether the C compiler (gcc   ) works... yes
- checking whether the C compiler (gcc   ) is a cross-compiler... no
- [...]
- $ make
- ===> pth (all)
- ./shtool scpp -o pth_p.h -t pth_p.h.in -Dcpp -Cintern -M '==#==' pth.c
- pth_vers.c
- gcc -c -I. -O2 -pipe pth.c
- gcc -c -I. -O2 -pipe pth_vers.c
- ar rc libpth.a pth.o pth_vers.o
- ranlib libpth.a
- <=== pth
- gcc -g -O2 -Ipth -c foo.c
- gcc -Lpth -o foo foo.o -lpth
-
-As you can see, B<autoconf> now automatically configures the local
-(stripped down) copy of B<Pth> in the subdirectory C<pth/> and the
-C<Makefile> automatically builds the subdirectory, too.
+The C<pth::pth> target supplies the include path, the Winsock and
+synchronization libraries and the C<PTH_MP> definition. The
+C<windows-consumer> directory of the source tree is a complete example.
+The POSIX installation does not export a CMake package; use pkg-config
+there.
 
 =head1 SYSTEM CALLS
 
@@ -2511,36 +2307,38 @@ including the system headers.
 
 =head1 IMPLEMENTATION NOTES
 
-B<Pth> is very portable because it has only one part which perhaps has
-to be ported to new platforms (the machine context initialization). But
-it is written in a way which works on mostly all Unix platforms which
-support makecontext(2) or at least sigstack(2) or sigaltstack(2) [see
-C<pth_mctx.c> for details]. Any other B<Pth> code is POSIX and ANSI C
-based only.
+Only one part of B<Pth> has to be ported to a new platform: the machine
+context initialization and switch [see C<pth_mctx.c> for details]. Three
+methods exist: C<mcsc>, the SUSv2 makecontext(2)/swapcontext(2) functions,
+the default on Linux and FreeBSD; C<bctx>, a vendored assembler context
+switch from Boost.Context, the default on macOS; and C<fiber>, Win32
+fibers, on native Windows [see C<pth_win32.c>]. The setjmp(3) and
+sigaltstack(2) based methods of earlier versions were removed. The
+remaining code is POSIX and ANSI C based, apart from the Windows backend.
 
-The context switching is done via either SUSv2 makecontext(2) or POSIX
-make[sig]setjmp(3) and [sig]longjmp(3). Here all CPU registers, the
-program counter and the stack pointer are switched. Additionally the
-B<Pth> dispatcher switches also the global Unix C<errno> variable [see
-C<pth_mctx.c> for details] and the signal mask (either implicitly via
-sigsetjmp(3) or in an emulated way via explicit setprocmask(2) calls).
+A context switch exchanges all CPU registers, the program counter and
+the stack pointer. Additionally the B<Pth> dispatcher switches the global
+C<errno> variable and, on POSIX platforms, the signal mask via explicit
+sigprocmask(2) calls.
 
-The B<Pth> event manager is mainly select(2) and gettimeofday(2) based,
-i.e., the current time is fetched via gettimeofday(2) once per context
-switch for time calculations and all I/O events are implemented via a
-single central select(2) call [see C<pth_sched.c> for details].
+The B<Pth> event manager fetches the current time once per scheduling
+pass and waits for all I/O events of a scheduler in one central call.
+Which call depends on the build: epoll(7) on Linux and kqueue(2) on
+FreeBSD and macOS by default, poll(2) or select(2) as fallbacks, and
+B<wepoll> on native Windows [see C<pth_sched.c>, C<pth_win32.c> and
+C<pth_wepoll.c> for details].
 
 The thread control block management is done via virtual priority
 queues without any additional data structure overhead. For this, the
 queue linkage attributes are part of the thread control blocks and the
 queues are actually implemented as rings with a selected element as the
-entry point [see C<pth_tcb.h> and C<pth_pqueue.c> for details].
+entry point [see C<pth_tcb.c> and C<pth_pqueue.c> for details].
 
 Most time critical code sections (especially the dispatcher and event
 manager) are speeded up by inline functions (implemented as ANSI C
 pre-processor macros). Additionally any debugging code is I<completely>
-removed from the source when not built with C<-DPTH_DEBUG> (see Autoconf
-C<--enable-debug> option), i.e., not only stub functions remain [see
+removed from the source when not built with the CMake option
+C<-DPTH_DEBUG=ON>, i.e., not only stub functions remain [see
 C<pth_debug.c> for details].
 
 =head1 RESTRICTIONS
@@ -2591,6 +2389,11 @@ from I<Paul Vixie>'s B<eventlib> (which can be found as a part of
 B<BIND> v8).
 
 =head1 BUG REPORTS AND SUPPORT
+
+The addresses in this section belong to the original GNU Pth project and
+are kept for reference. They do not cover the multi-scheduler mode or the
+Windows port of this fork; report problems with those through the place
+you obtained this source from.
 
 If you think you have found a bug in B<Pth>, you should send a report as
 complete as possible to I<bug-pth@gnu.org>. If you can, please try to
@@ -2664,12 +2467,9 @@ ISBN 0-201-63392-2
 
 =head2 Related Manpages
 
-pth-config(1).
-
 getcontext(2), setcontext(2), makecontext(2), swapcontext(2),
-sigstack(2), sigaltstack(2), sigaction(2), sigemptyset(2), sigaddset(2),
-sigprocmask(2), sigsuspend(2), sigsetjmp(3), siglongjmp(3), setjmp(3),
-longjmp(3), select(2), gettimeofday(2).
+sigaction(2), sigemptyset(2), sigaddset(2), sigprocmask(2),
+sigsuspend(2), select(2), poll(2), epoll(7), kqueue(2), gettimeofday(2).
 
 =head1 AUTHOR
 

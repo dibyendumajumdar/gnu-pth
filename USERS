@@ -9,6 +9,10 @@
   USERS
   =====
 
+  NOTE: This is an upstream GNU Pth 2.0.7 record, kept unchanged.
+  Most packages listed used the pthread emulation, which was removed.
+  See README and INSTALL for the current state of this fork.
+
   This is a list of software packages known to utilize GNU Pth.
   If you know more, please drop pth-users@gnu.org a quick note. Thanks.
 

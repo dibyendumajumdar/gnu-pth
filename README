@@ -59,10 +59,11 @@
   Machine-context method:
     o  mcsc  -  ucontext(3); default on Linux and FreeBSD.
     o  bctx  -  Boost.Context (vendored fcontext assembly); default on
-                macOS, and selectable on any target.
+                macOS, and selectable on any Unix target.
+    o  fiber -  Win32 fibers; the only method on Windows.
 
   Build system:
-    o  CMake  -  the only build system; supports all targets and both
+    o  CMake  -  the only build system; supports all targets and
                  context methods; exercised by CI. See INSTALL.
 
   BUILDING
@@ -86,6 +87,9 @@
 
   o  MULTISCHED-DESIGN.md  -  full design of the M:N fork (architecture,
      backends, memory model, benchmarks, comparison with other runtimes).
+  o  WINDOWS-DESIGN.md  -  requirements, behavior and design of the
+     native Windows port.
+  o  INSTALL  -  build options and installation on all platforms.
   o  pth(3) man page (pth.pod / pth.3)  -  the API reference.
   o  REVIEW.md  -  code-review history and resolutions.
 
@@ -95,6 +99,8 @@
   Copyright (c) 1999-2006 Ralf S. Engelschall (original Pth); fork
   modifications are under the same LGPL. The vendored Boost.Context
   assembly under fcontext/ is under the Boost Software License 1.0.
+  The vendored wepoll under wepoll/, compiled into the Windows library,
+  is under a BSD 2-clause license (wepoll/LICENSE).
 
   ======================================================================
   LEGACY: the original GNU Pth 2.0.7 README follows, retained verbatim

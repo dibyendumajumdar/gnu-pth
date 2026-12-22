@@ -7,6 +7,10 @@
   GNU Pth - The GNU Portable Threads
   Version 2.0
 
+  NOTE: This is an upstream GNU Pth 2.0.7 record, kept unchanged.
+  The pthread emulation, syscall mapping and Autoconf build are gone.
+  See README and INSTALL for the current state of this fork.
+
   Pth is a very portable POSIX/ANSI-C based library for Unix platforms
   which provides non-preemptive priority-based scheduling for multiple
   threads of execution (aka "multi-threading") inside event-driven

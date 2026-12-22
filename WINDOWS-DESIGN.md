@@ -12,7 +12,7 @@ scheduler.
 | Processor | x64 only. ARM64 and 32-bit builds are rejected at configure time. |
 | Windows | Windows 10 or Windows Server 2016 and newer. |
 | Compiler | MSVC from Visual Studio 2022 17.8 or newer, or Visual Studio 2026. `PTH_MP=ON` needs C11 `<threads.h>`, which arrived in 17.8. |
-| CMake | 3.19 or newer. The Visual Studio 2026 generator needs 4.2. |
+| CMake | 3.19 or newer; 3.20 for the `ctest --test-dir` form used below. The Visual Studio 2026 generator needs 4.2. |
 | Python | 3.8 or newer, at build time only. |
 | Library form | Static library. `BUILD_SHARED_LIBS` is rejected. |
 
@@ -40,8 +40,7 @@ ctest --test-dir build-win -C Debug --output-on-failure
 Leave out `-G` to use the newest installed Visual Studio, or name
 `"Visual Studio 17 2022"`. Repeat the build and test commands with
 Release for the optimized build.
-New builds default to `PTH_MP=ON`. Set it explicitly when reusing a Phase 2
-build directory. Use `-DPTH_MP=OFF` for a single-scheduler build. Unix
+New builds default to `PTH_MP=ON`. Use `-DPTH_MP=OFF` for a single-scheduler build. Unix
 defaults are unchanged.
 
 ### Installation and package verification
@@ -105,8 +104,10 @@ protected increments each, including spawn and join in elapsed time.
 On one scheduler tasks can run serially without contention. MP results
 with all tasks on scheduler 0 ranged from 4.3 to 13.7 million increments/s.
 These samples are local baselines, unsuitable as CI thresholds.
-They predate Phase 10, which changed the contended figures. See
-"Phase 10" in section 7 for current measurements.
+They predate Phase 10, which changed the contended figures, and the
+message port change, which changed the MP message delivery figure. See
+"Phase 10" and "Message port notification" in section 7 for current
+measurements.
 
 ### Current Windows behavior
 
@@ -218,7 +219,8 @@ scheduler. Windows supplies context switching, not scheduling policy.
 The first release targets applications using these facilities, timers and
 TCP/UDP sockets. It is **not** a POSIX compatibility layer. Defer process
 forking, POSIX signals and signal masks, syscall interposition, pthread
-emulation, caller-provided stacks, and readiness for regular files, console
+emulation (both since removed from the library on every platform),
+caller-provided stacks, and readiness for regular files, console
 handles and arbitrary pipes. Blocking native calls can stall a whole
 scheduler. Document this prominently in pth.pod.
 
@@ -400,6 +402,10 @@ instead of probing Unix context methods. Keep wepoll distinct from Linux
 PTH_SCHED_EPOLL and its poll dependencies. Disable unsupported emulation
 and interposition options with explicit configuration errors if requested.
 
+The emulation and interposition options have since been removed everywhere.
+The Windows build rejects `BUILD_SHARED_LIBS`, the three `PTH_SCHED_*`
+options and any `PTH_MCTX_MTH` other than `fiber`.
+
 The current pth_p.h generator invokes sh and shtool scpp to extract private
 declarations. Provide a portable generator or equivalent CMake step and
 compare its output against the existing generator on Unix. Verify dependency
@@ -414,7 +420,9 @@ Git Bash on PATH. Do not require developers to maintain two private headers.
 - Port test_mpsched, test_join_mp, test_mutexfair_mp, test_msgport_mp and
   test_syncstress first. Split signal-specific assertions from cancellation
   tests. Verify actual worker overlap and stable scheduler affinity.
-- Adapt test_netio_mp and test_epoll_scale to loopback sockets. Include
+- Adapt test_netio_mp and test_epoll_scale to loopback sockets (in the
+  end `test_windows_netio` and `test_windows_wepoll` were written instead
+  and the two Unix tests are not built on Windows). Include
   more sockets than FD_SETSIZE, sparse handle values, many idle sockets,
   concurrent timers, rapid close/reopen and cancellation during waits.
 - Force inbox publication at the sleep boundary and saturate the wakeup
@@ -489,6 +497,9 @@ a lifetime failure or loss of Winsock error state.
   check `WSAGetLastError()` and `errno` after repeated switches.
 
 ### Outstanding verification
+
+All four items below were closed in Phases 9 to 11; see section 7. The
+`Sleep(1)` backoff mentioned in the third no longer exists.
 
 - **Socket scale and reuse.** Extend the 160-socket readiness test and
   120-receiver workloads to thousands of idle sockets, deliberately sparse
@@ -615,7 +626,7 @@ a bare `abort()` outside test gates.
 | Registration cannot be added | The wait fails with the poller's error, as before |
 | Interest mask cannot be changed or removed | Pending waiters on that socket fail with `EBADF` and the socket is no longer watched. This also covers a native close of a registered socket, which remains unsupported |
 | `pth_socket_close` cannot deregister | The registration is dropped by force and the socket is closed |
-| `epoll_wait` reports `ENOMEM` | Back off for 1 ms and let the event manager retry |
+| `epoll_wait` reports `ENOMEM` | Back off with `Sleep(1)`, which lasts one timer tick, and let the event manager retry |
 | Notification send reports `WSAENOBUFS` | The byte is dropped. The target's one-second watchdog rechecks its inbox |
 | Notification socket closed or failed, other `epoll_wait` errors, fiber conversion and worker join failures | Broken invariant. `pth_win_fatal` prints the cause, `errno` and the Windows error, then aborts |
 
@@ -759,8 +770,9 @@ queue and switching fibers on both sides. wepoll is not the problem.
 Loopback TCP is, and it also charges the sender: `send` to a blocked
 reader takes about 100 µs to return, against 12 µs for `SetEvent`.
 
-The message figure is higher because `pth_msgport_put` notifies every
-other scheduler in turn and the benchmark's receiver is on the last
+The message figure is higher because `pth_msgport_put` notified every
+other scheduler in turn at the time (changed since, see "Message port
+notification" below) and the benchmark's receiver is on the last
 one. Two sends to idle schedulers come first.
 
 #### Changes to the wakeup path
@@ -850,8 +862,8 @@ links, which Phase 10 made a requirement.
 **Documentation.** The requirements table at the top of this file is
 new. `README`, `INSTALL` and `pth.pod` state the supported Windows
 versions and toolchains, and `pth.pod` documents the timer granularity
-found in Phase 10. `pth.3` is generated from `pth.pod` with `pod2man`
-and was not regenerated.
+found in Phase 10. `pth.3` is generated from `pth.pod` with `pod2man`;
+it was not regenerated in this phase and has been since.
 
 **Verified locally** with Visual Studio 2026 and CMake 4.4, using the
 commands from the CI job: for each scheduler mode and each of Debug
@@ -859,9 +871,10 @@ and Release, configure with benchmarks, build, run CTest (20/20 with
 `PTH_MP=ON`, 8/8 with `OFF`), create the ZIP, extract it, and build and
 run the example against the extracted package.
 
-**Not verified.** The `windows-2022` jobs have not run yet; they run
-when this change is pushed. If Visual Studio 2022 rejects something,
-that run is where it will show. Windows 11 client editions and
+**Hosted CI.** All sixteen Windows jobs passed on the first pushed run,
+including the eight on `windows-2022`.
+
+**Not verified.** Windows 11 client editions and
 Windows versions older than build 19045 were not tested on real
 installations.
 

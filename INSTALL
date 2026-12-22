@@ -12,10 +12,11 @@
   Unix requirements
   -----------------
 
-  o  CMake >= 3.19
+  o  CMake >= 3.19 (3.20 for the `ctest --test-dir` form used below;
+     with 3.19 run `ctest` from inside the build directory)
   o  A C compiler (GCC or Clang)
   o  A Bourne shell (`sh`), used to run the bundled `shtool` to generate
-     `pth_p.h` at configure time
+     `pth_p.h` during the build
   o  x86_64 or arm64/aarch64 on Linux, FreeBSD, or macOS
 
   Quick Start
@@ -28,7 +29,7 @@
     $ ctest --test-dir build --output-on-failure
     $ cmake --install build
 
-  This installs into /path/to/pth/{bin,lib,include,man}/. If
+  This installs into /path/to/pth/{lib,include,share/man}/. If
   -DCMAKE_INSTALL_PREFIX is omitted, the default is /usr/local.
 
   Pth Options
@@ -64,12 +65,22 @@
       Build libpth as a shared library
       instead of static.
 
+  PTH_COND_LEGACY_YIELD=ON|OFF (default=OFF)
+      Make pth_cond_notify() yield to the woken thread, as classic Pth
+      did. See MULTISCHED-DESIGN.md section 24.
+
   PTH_MCTX_MTH=mcsc|bctx (default: autodetect; mcsc on Linux/FreeBSD,
   bctx on macOS)                                       [EXPERTS ONLY]
       Force the machine-context (thread stack switching) method:
       mcsc .... makecontext(2)/swapcontext(2) (SVR4/SUSv2 ucontext)
       bctx .... Boost.Context fcontext (vendored assembly); required on
-                macOS/Apple Silicon, selectable on any target.
+                macOS/Apple Silicon, selectable on any Unix target.
+      Native Windows always uses a third method, Win32 fibers.
+
+  On native Windows the PTH_SCHED_* options and BUILD_SHARED_LIBS are
+  rejected. Two more options exist there: PTH_BUILD_BENCHMARKS=ON|OFF
+  (default=OFF) builds bench_windows, and PTH_ENDURANCE_SECONDS=N
+  (default=0, off) registers a long-running endurance test.
 
   Compiler Flags
   --------------
@@ -82,21 +93,25 @@
   Installation Names
   -------------------
 
-  By default, `cmake --install` places files under `/usr/local/{bin,lib,
-  include,man}`. Set a different prefix with -DCMAKE_INSTALL_PREFIX=PATH
-  on the initial `cmake -S . -B build` invocation, or override it at
-  install time with `cmake --install build --prefix PATH`.
+  By default, `cmake --install` places files under `/usr/local/{lib,
+  include,share/man}`. Set a different prefix with
+  -DCMAKE_INSTALL_PREFIX=PATH on the initial `cmake -S . -B build`
+  invocation. Do not override it at install time with `--prefix` on
+  Unix: the pkg-config file records the configure-time prefix.
 
   Using the Installed Library
   ----------------------------
 
   A pkg-config file is installed alongside the library:
 
-    $ cc myapp.c $(pkg-config --cflags --libs pth) -o myapp
+    $ cc myapp.c $(pkg-config --static --cflags --libs pth) -o myapp
 
-  Or link directly: `-lpth`, plus `-pthread` if built with PTH_MP=ON.
-  Projects that consume Pth via CMake's `find_package`/`add_subdirectory`
-  can link against the `pth` target directly.
+  `--static` is needed for the default static library built with
+  PTH_MP=ON: it adds `-pthread`. Or link directly: `-lpth`, plus
+  `-pthread` if built with PTH_MP=ON. A CMake project can instead add
+  the source tree with `add_subdirectory` and link against the `pth`
+  target. A CMake package for `find_package` is installed on Windows
+  only (below).
 
   Native Windows x64
   ------------------

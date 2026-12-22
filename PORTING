@@ -9,6 +9,10 @@
   PORTING
   =======
 
+  NOTE: This is an upstream GNU Pth 2.0.7 record, kept unchanged.
+  The platforms, context methods and configure options it names are gone.
+  See README and INSTALL for the current state of this fork.
+
   SUCCESSFULLY TESTED PLATFORMS
 
   The Pth package was successfully tested on the following platforms

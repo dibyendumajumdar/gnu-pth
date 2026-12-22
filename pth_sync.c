@@ -27,7 +27,7 @@
 **  polled the primitive state on every loop. This makes them work
 **  across multiple schedulers (see MULTISCHED-DESIGN.md): a releasing
 **  or notifying thread dequeues a waiter and delivers a directed
-**  wakeup through the waiter's home scheduler inbox (pth_gsched_wake).
+**  wakeup to the waiter's home scheduler (pth_gsched_wake).
 */
                              /* ``It is hard to fly with
                                   the eagles when you work

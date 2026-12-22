@@ -106,11 +106,9 @@ static inline void pth_spin_lock(volatile int *lock)
 #endif
 
 /* Real-OS thread yield for the spin-wait back-off, defined out-of-line in
-   pth_util.c.  It must NOT be a bare sched_yield()/nanosleep() here: the
-   pthread-emulation header macro-rewrites sched_yield to the cooperative
-   pthread_yield_np, and the hard-syscall layer wraps nanosleep -- either would
-   re-enter the Pth scheduler from inside a low-level lock (see REVIEW.md /
-   MULTISCHED-DESIGN.md section 27). */
+   pth_util.c, so that it is always the OS call: a contended internal lock
+   must never re-enter the Pth scheduler (see MULTISCHED-DESIGN.md
+   section 27). */
 void pth_spin_yield(void);
 
 /* thread-local storage class */
@@ -152,7 +150,7 @@ static inline void *pth_atomic_ptr_load(void * volatile *p)
  * cross-scheduler contention the wait backs off -- CPU pause, then a real OS
  * thread yield (pth_spin_yield) -- so a hot lock neither saturates the cache
  * interconnect nor busy-burns a core while an OS-preempted holder is off-CPU.
- * Both steps are portable (Linux/FreeBSD/macOS) and, crucially, never re-enter
+ * Both steps are portable across the Unix targets and, crucially, never re-enter
  * the Pth scheduler.  See MULTISCHED-DESIGN.md section 27.
  */
 #define PTH_SPIN_SPINS  256    /* CPU-pause iterations before yielding to the OS */

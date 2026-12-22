@@ -159,7 +159,7 @@ enum {
     PTH_ATTR_CANCEL_STATE,   /* RW [unsigned int]      thread cancellation state         */
     PTH_ATTR_STACK_SIZE,     /* RW [unsigned int]      stack size                        */
     PTH_ATTR_STACK_ADDR,     /* RW [char *]            stack lower address               */
-    PTH_ATTR_DISPATCHES,     /* RO [int]               total number of thread dispatches */
+    PTH_ATTR_DISPATCHES,     /* RW [int]               total number of thread dispatches */
     PTH_ATTR_TIME_SPAWN,     /* RO [pth_time_t]        time thread was spawned           */
     PTH_ATTR_TIME_LAST,      /* RO [pth_time_t]        time thread was last dispatched   */
     PTH_ATTR_TIME_RAN,       /* RO [pth_time_t]        time thread was running           */

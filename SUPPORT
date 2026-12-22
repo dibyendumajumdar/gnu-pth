@@ -9,6 +9,10 @@
   SUPPORT
   =======
 
+  NOTE: This is an upstream GNU Pth 2.0.7 record, kept unchanged.
+  Its addresses belong to the original project, not to this fork.
+  See README and INSTALL for the current state of this fork.
+
   If you want to discuss multithreading issues not directly related to
   GNU Pth, post to the USENET newsgroup comp.programming.threads. There
   you can reach mostly all authorities of multithreading.

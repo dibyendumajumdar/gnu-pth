@@ -1,5 +1,8 @@
 # Plan: drop Autoconf, go CMake-only
 
+> **Completed.** Kept as a record. The pthread emulation files it lists as
+> kept (`pthread.h.in`, `pthread.3`, `PTH_BUILD_PTHREAD`) were removed later.
+
 Deferred task (reverted on 2026-07-10 without committing). CMake already
 replicates everything `configure.ac` does and is the CI-validated build; this
 plan removes the legacy GNU Autotools build so there is one source of truth.

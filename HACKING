@@ -12,102 +12,54 @@
   HOW TO BE ALWAYS UP TO DATE
   ---------------------------
 
-  Those who want to be always at the bleeding edge or even want to
-  hack on the Pth sources can browse the latest Pth source tree on
-  http://cvs.ossp.org/pkg/lib/pth/ or retrieve these sources via
-  Anonymous-CVS from the OSSP master repository.
+  This fork is kept in git. Upstream GNU Pth ended with version 2.0.7;
+  its CVS repository at cvs.ossp.org and the pth-users@gnu.org and
+  bug-pth@gnu.org addresses belong to the original project and do not
+  cover this fork. Send changes to the fork's own repository.
 
-  For this you need CVS 1.10 or later. If you still don't have CVS installed,
-  grab it from http://www.cvshome.org/ and install it first. Then you can
-  check out the Pth source tree via the following steps:
-
-    | $ CVSROOT=:pserver:anonymous@cvs.ossp.org:/e/ossp/cvs
-    | $ export CVSROOT
-    | $ cvs login
-    | (Logging in to anonymous@cvs.ossp.org)
-    | CVS password:
-      [use an empty password by just pressing RETURN]
-    | $ cvs -z3 checkout pth
-    | cvs server: Updating pth
-    | U pth/.configure
-    | U pth/.cvsignore
-    | U pth/.gdbinit
-    | U pth/AUTHORS
-    | U pth/COPYING
-    | U pth/ChangeLog
-    | U pth/INSTALL
-    | U pth/Makefile.in
-    | U pth/NEWS
-    | :  :
-
-  Then start hacking on your local changes. You cannot commit it to the
-  repository, of course, because you've read-only access only. But you
-  can let the changes stay around in your checkout tree and whenever
-  changes occur in the master version (because of commits by the author)
-  you can update your version from time to time via:
-
-    | $ cd pth
-    | $ cvs -z3 update
-    | cvs server: Updating .
-    | U HACKING
-    |  :  :
-
-  If you want to contribute your changes to the author, create a
-  unified difference file as described below and send the generated
-  pth.diff file to pth-users@gnu.org (to send it to the public) or
-  bug-pth@gnu.org (to send it only to the author).
-
-    | $ cd pth
-    | $ cvs diff -u3 . >pth.diff
-
-  Read the comprehensive CVS user manual (included in the CVS
-  distrubtion as `doc/cvs.ps') for more details on how to work with CVS.
+  The build is CMake only (see INSTALL). CI is defined in
+  .github/workflows/ci.yml.
 
   OVERVIEW OF THE SOURCE TREE
   ---------------------------
 
   Here is a brief overview of the source tree.
 
-  .gdbinit .............. GDB rc file for use with Pth
-  .dmallocrc ............ DMalloc rc file for use with Pth
-
   AUTHORS ............... List of major package authors
   COPYING ............... Copying conditions (the LGPL)
-  ChangeLog ............. The detailed list of every source change
-  HACKING ............... This document
-  HISTORY ............... List of released Pth versions
-  INSTALL ............... Installation Instructions
-  Makefile.in ........... Build procedure for a standard Make tool
-  NEWS .................. The list of major changes between version
-  PORTING ............... Instructions for porting Pth to new platforms
   README ................ The general package introduction text
-  SUPPORT ............... Hints for user support
-  TESTS ................. Results from tests with real-world applications
-  THANKS ................ List of credits to people
-  USERS ................. List of packages utilizing Pth
+  INSTALL ............... Installation Instructions
+  HACKING ............... This document
+  MULTISCHED-DESIGN.md .. Design of the multi-scheduler (M:N) mode
+  WINDOWS-DESIGN.md ..... Design and status of the native Windows port
+  REVIEW.md ............. Code review history of the M:N work
+  PLAN-drop-autoconf.md . Record of the Autoconf removal (completed)
+  AGENTS.md ............. Instructions for coding agents
 
-  acconfig.h ............ Autoconf header (the input for pth_acdef.h.in)
-  acheader.m4 ........... Autoconf macros for use with autoheader
-  aclocal.m4 ............ Autoconf macros (for configure)
-  config.guess .......... Autoconf platform guessing tool (part I)
-  config.param .......... Autoconf command line parameter collections
-  config.sub ............ Autoconf platform guessing tool (part II)
-  configure ............. Autoconf script (pre-generated from configure.ac)
-  configure.ac .......... Autoconf script source
+  ANNOUNCE, ChangeLog, HISTORY, NEWS, PORTING, SUPPORT, TESTS, THANKS,
+  USERS ................. Upstream GNU Pth 2.0.7 records, kept unchanged
 
-  ltconfig .............. Libtool configuration script
-  ltmain.sh ............. Libtool main template
+  CMakeLists.txt ........ Build description (Unix; includes the next)
+  cmake/Windows.cmake ... Build, tests and packaging for native Windows
+  cmake/pth_acdef.h.cmake.in  Template of the configuration header
+  cmake/probes/ ......... Configure-time test programs
+  cmake/scpp.py ......... Python port of `shtool scpp` (Windows)
+  shtool ................ Shtool script; `scpp` generates pth_p.h (Unix)
+  pth.pc.in ............. pkg-config file template (Unix)
+  .github/workflows/ci.yml  Continuous integration
 
-  pth-config.1 .......... Pth config script manual page (pre-generated)
-  pth-config.in ......... Pth config script input
-  pth-config.pod ........ Pth config script manual page source
-  pth.3 ................. Pth manual page (pre-generated)
   pth.pod ............... Pth manual page source
+  pth.3 ................. Pth manual page (generated from pth.pod with
+                          pod2man; regenerate it after editing pth.pod)
+  rse-pmt.ps ............ Article `Portable Multithreading' for pth_mctx.c
 
-  pth_acdef.h.in ........ Autoconf header with definitions (generated)
-  pth_acmac.h.in ........ Autoconf header with macros
-  pth.h.in .............. Public header file source
+  pth.h.in .............. Public header file source (CMake template)
   pth_p.h.in ............ Private header file source
+  pth_acmac.h.in ........ Header with helper macros (CMake template)
+  pth_atomic.h .......... Atomics and spinlock used across schedulers
+  pth_fcontext.h ........ Interface to the vendored fcontext assembly
+  fcontext/ ............. Vendored Boost.Context assembly (bctx method)
+  wepoll/ ............... Vendored wepoll (Windows readiness backend)
 
   pth_attr.c ............ Pth module source: attribute objects
   pth_cancel.c .......... Pth module source: cancellation
@@ -121,25 +73,26 @@
   pth_fork.c ............ Pth module source: fork support
   pth_high.c ............ Pth module source: high-level functions
   pth_lib.c ............. Pth module source: standard library functions
-  pth_mctx.c ............ Pth module source: maschine context handling
+  pth_mctx.c ............ Pth module source: machine context handling
   pth_msg.c ............. Pth module source: message ports
   pth_pqueue.c .......... Pth module source: priority queue data structure
   pth_ring.c ............ Pth module source: ring data structure
-  pth_sched.c ........... Pth module source: scheduler
+  pth_sched.c ........... Pth module source: scheduler(s), event manager
   pth_string.c .......... Pth module source: string functions
-  pth_sync.c ............ Pth module source: synchronizations objects
+  pth_sync.c ............ Pth module source: synchronization objects
   pth_tcb.c ............. Pth module source: thread control block
   pth_time.c ............ Pth module source: time handling
+  pth_uctx.c ............ Pth module source: user-space contexts
   pth_util.c ............ Pth module source: utility functions
-  pth_vers.c ............ Pth module source: library version (generated)
+  pth_vers.c ............ Pth module source: library version (edited by
+                          hand; CMake reads the version from it)
+  pth_win32.c ........... Windows: fibers, time, event manager
+  pth_wepoll.c .......... Windows: socket readiness and notification
+  pth_winsock.c ......... Windows: cooperative Winsock wrappers
 
-
-  rse-pmt.ps ............ Article `Portable Multithreading' for pth_mctx.c
-
-  shtool ................ Shtool script
-
-  striptease.mk ......... Makefile for stripped source tree
-  striptease.pl ......... Perl Script for stripping the source tree
+  pth.tsan.supp ......... ThreadSanitizer suppressions for the tests
+  bench_windows.c ....... Windows benchmark program
+  windows-consumer/ ..... Example project using the Windows package
 
   test_common.c ......... Test common functions
   test_common.h ......... Test common header
@@ -148,7 +101,17 @@
   test_mp.c ............. Test module: Message Ports
   test_philo.c .......... Test module: Five Dining Philosophers
   test_select.c ......... Test module: pth_select(3) handling
-  test_sfio.c ........... Test module: AT&T Sfio support
+  test_sfio.c ........... Test module: AT&T Sfio support (not built)
   test_sig.c ............ Test module: Signal handling
   test_std.c ............ Test module: Standard Test
-
+  test_uctx.c ........... Test module: user-space contexts
+  test_sync.c ........... Test module: synchronization objects
+  test_mutexfair.c ...... Test module: mutex fairness
+  test_pollfd.c, test_badfd.c, test_closewait.c, test_epoll_scale.c
+                          Test modules: descriptor readiness backends
+  test_*_mp.c, test_mpsched.c, test_syncstress.c
+                          Test modules: multi-scheduler mode
+  test_mutexcontend.c, test_syncbench.c
+                          Measurement programs
+  test_windows_*.c, test_windows_fault.h
+                          Test modules: native Windows port

@@ -142,7 +142,7 @@
 pth \- GNU Portable Threads
 .SH "VERSION"
 .IX Header "VERSION"
-\&\s-1GNU\s0 Pth \s-12.0.7 (08-Jun-2006)\s0
+\&\s-1GNU\s0 Pth 2.0.7 (08\-Jun\-2006)
 .SH "SYNOPSIS"
 .IX Header "SYNOPSIS"
 .IP "\fBGlobal Library Management\fR" 4
@@ -200,7 +200,9 @@ pth_event_concat,
 pth_event_isolate,
 pth_event_walk,
 pth_event_status,
-pth_event_free.
+pth_event_free,
+pth_socket_event,
+pth_socket_close.
 .IP "\fBKey-Based Storage\fR" 4
 .IX Item "Key-Based Storage"
 pth_key_create,
@@ -294,8 +296,8 @@ pth_sendto.
 \& |_|    \e_\|_|_| |_|          the impossible.\*(Aq\*(Aq
 .Ve
 .PP
-\&\fBPth\fR is a very portable \s-1POSIX/ANSI\-C\s0 based library for Unix platforms which
-provides non-preemptive priority-based scheduling for multiple threads of
+\&\fBPth\fR is a \s-1POSIX/ANSI\-C\s0 based library for Linux, FreeBSD, macOS (x86_64
+and arm64) and native Windows x64 which provides non-preemptive priority-based scheduling for multiple threads of
 execution (aka `multithreading') inside event-driven applications. All threads
 run in the same address space of the application process, but each thread has
 its own individual program counter, run-time stack, signal mask and \f(CW\*(C`errno\*(C'\fR
@@ -309,11 +311,6 @@ allows threads to wait until various types of internal and external events
 occur, including pending I/O on file descriptors, asynchronous signals,
 elapsed timers, pending I/O on message ports, thread and process termination,
 and even results of customized callback functions.
-.PP
-\&\fBPth\fR also provides an optional emulation \s-1API\s0 for \s-1POSIX\s0.1c threads
-(`Pthreads') which can be used for backward compatibility to existing
-multithreaded applications. See \fBPth\fR's \fBpthread\fR\|(3) manual page for
-details.
 .SS "Threading Background"
 .IX Subsection "Threading Background"
 When programming event-driven applications, usually servers, lots of
@@ -539,9 +536,9 @@ points:
 .IX Item "o"
 \&\fBPth provides maximum portability, but \s-1NOT\s0 the fanciest features\fR.
 .Sp
-This is, because it uses a nifty and portable \s-1POSIX/ANSI\-C\s0 approach for
-thread creation (and this way doesn't require any platform dependent
-assembler hacks) and schedules the threads in non-preemptive way (which
+This is, because it uses a portable \s-1POSIX/ANSI\-C\s0 approach for thread
+creation where the platform has one (\fBmakecontext\fR\|(2); elsewhere a small
+vendored assembler context switch or Windows fibers) and schedules the threads in non-preemptive way (which
 doesn't require unportable facilities like \f(CW\*(C`SIGVTALRM\*(C'\fR). On the other
 hand, this way not all fancy threading features can be implemented.
 Nevertheless the available facilities are enough to provide a robust and
@@ -573,18 +570,19 @@ because thread-safety can be achieved more easily than reentrance
 possibility. Especially this means that under \fBPth\fR more existing
 third-party libraries can be used without side-effects than it's the case
 for other threading systems.
+.Sp
+This holds for a single scheduler only. Once \fBpth_mp_init\fR\|(3) has started
+further schedulers, threads on different schedulers run in parallel, and
+code they share must be safe for real concurrent use.
 .IP "\fBo\fR" 2
 .IX Item "o"
-\&\fBPth doesn't require any kernel support, but can \s-1NOT\s0
-benefit from multiprocessor machines\fR.
+\&\fBPth doesn't require any kernel support, and a single scheduler does
+\&\s-1NOT\s0 benefit from multiprocessor machines\fR.
 .Sp
-This means that \fBPth\fR runs on almost all Unix kernels, because the
-kernel does not need to be aware of the \fBPth\fR threads (because they
-are implemented entirely in user-space). On the other hand, it cannot
-benefit from the existence of multiprocessors, because for this, kernel
-support would be needed. In practice, this is no problem, because
-multiprocessor systems are rare, and portability is almost more
-important than highest concurrency.
+The kernel does not need to be aware of the \fBPth\fR threads, because they
+are implemented entirely in user-space. A single scheduler therefore
+uses one processor. To use several, start more schedulers with
+\&\fBpth_mp_init\fR\|(3); see \*(L"Multi-Scheduler Threading (M:N)\*(R".
 .SS "The life cycle of a thread"
 .IX Subsection "The life cycle of a thread"
 To understand the \fBPth\fR Application Programming Interface (\s-1API\s0), it
@@ -614,8 +612,8 @@ removes the thread with the highest priority only. It then increases the
 priority of all remaining threads by 1, to prevent them from `starving'.
 .PP
 The thread which was removed from the \fB\s-1READY\s0\fR queue is the new
-\&\fB\s-1RUNNING\s0\fR thread (there is always just one \fB\s-1RUNNING\s0\fR thread, of
-course). The \fB\s-1RUNNING\s0\fR thread is assigned execution control. After
+\&\fB\s-1RUNNING\s0\fR thread (there is always just one \fB\s-1RUNNING\s0\fR thread per
+scheduler). The \fB\s-1RUNNING\s0\fR thread is assigned execution control. After
 this thread yields execution (either explicitly by yielding execution
 or implicitly by calling a function which would block) there are three
 possibilities: Either it has terminated, then it is moved to the \fB\s-1DEAD\s0\fR
@@ -655,7 +653,7 @@ By default \fBPth\fR runs all threads on a single operating-system thread with a
 single cooperative scheduler, so threads never execute in parallel \*(-- only one
 runs at any instant. When the library is built with multi-scheduler support
 (the \f(CW\*(C`PTH_MP\*(C'\fR build option), an application may instead run \fIN\fR independent
-schedulers, each on its own \s-1OS\s0 thread (pthread), so that up to \fIN\fR \fBPth\fR
+schedulers, each on its own \s-1OS\s0 thread (a pthread, or a C11 thread on Windows), so that up to \fIN\fR \fBPth\fR
 threads run truly in parallel on a multiprocessor. This is an \fBM:N\fR threading
 model: M lightweight \fBPth\fR threads are multiplexed onto N \s-1OS\s0 threads.
 .PP
@@ -687,7 +685,7 @@ scheduler's threads under M:N, not a process-wide total.
 Applications that do not call \f(CW\*(C`pth_mp_init\*(C'\fR(3) see no change: the single
 scheduler is scheduler 0 and everything behaves exactly as before. The library
 is source-compatible; only the layout of the public synchronization structures
-changed (so the version was bumped and clients must recompile).
+changed, so clients must be recompiled.
 .SH "APPLICATION PROGRAMMING INTERFACE (API)"
 .IX Header "APPLICATION PROGRAMMING INTERFACE (API)"
 In the following the \fBPth\fR \fIApplication Programming Interface\fR (\s-1API\s0)
@@ -724,8 +722,13 @@ terminate, kills the threading system and then terminates the process) or a
 terminates the process). The \fBpth_kill()\fR return immediately with a return
 code of \f(CW\*(C`FALSE\*(C'\fR if it is not called from within the main thread. Else it
 kills the threading system and returns \f(CW\*(C`TRUE\*(C'\fR.
-.IP "long \fBpth_ctrl\fR(unsigned long \fIquery\fR, ...);" 4
-.IX Item "long pth_ctrl(unsigned long query, ...);"
+.Sp
+Under M:N both forms cover the threads of scheduler 0 only. Join the
+threads on the other schedulers and call \fBpth_mp_shutdown\fR\|(3) first. On
+native Windows \fBpth_kill()\fR fails with \f(CW\*(C`EBUSY\*(C'\fR while more than one
+scheduler exists.
+.IP "pth_ctrl_t \fBpth_ctrl\fR(unsigned long \fIquery\fR, ...);" 4
+.IX Item "pth_ctrl_t pth_ctrl(unsigned long query, ...);"
 This is a generalized query/control function for the \fBPth\fR library.  The
 argument \fIquery\fR is a bitmask formed out of one or more \f(CW\*(C`PTH_CTRL_\*(C'\fR\fI\s-1XXXX\s0\fR
 queries. Currently the following queries are supported:
@@ -752,7 +755,7 @@ threads in the ready queue (threads who want to do \s-1CPU\s0 bursts),
 the number of threads in the waiting queue (threads waiting for
 events), \f(CW\*(C`PTH_CTRL_GETTHREADS_SUSPENDED\*(C'\fR for the number of
 threads in the suspended queue (threads waiting to be resumed) and
-\&\f(CW\*(C`PTH_CTRL_GETTHREADS_DEAD\*(C'\fR for the number of threads in the new queue
+\&\f(CW\*(C`PTH_CTRL_GETTHREADS_DEAD\*(C'\fR for the number of threads in the dead queue
 (terminated threads waiting for a join).
 .ie n .IP """PTH_CTRL_GETAVLOAD""" 4
 .el .IP "\f(CWPTH_CTRL_GETAVLOAD\fR" 4
@@ -776,7 +779,10 @@ thread.  It returns the priority (ranging from \f(CW\*(C`PTH_PRIO_MIN\*(C'\fR to
 .IX Item "PTH_CTRL_GETNAME"
 This requires a second argument of type `\f(CW\*(C`pth_t\*(C'\fR' which identifies a
 thread. It returns the name of the given thread, i.e., the return value of
-\&\fBpth_ctrl\fR\|(3) should be casted to a `\f(CW\*(C`char *\*(C'\fR'.
+\&\fBpth_ctrl\fR\|(3) should be casted to a `\f(CW\*(C`char *\*(C'\fR'. The return type
+\&\f(CW\*(C`pth_ctrl_t\*(C'\fR is \f(CW\*(C`long\*(C'\fR on \s-1POSIX\s0 platforms and \f(CW\*(C`intptr_t\*(C'\fR on native
+Windows, where a \f(CW\*(C`long\*(C'\fR cannot hold a pointer; do not store the result
+in a \f(CW\*(C`long\*(C'\fR there.
 .ie n .IP """PTH_CTRL_DUMPSTATE""" 4
 .el .IP "\f(CWPTH_CTRL_DUMPSTATE\fR" 4
 .IX Item "PTH_CTRL_DUMPSTATE"
@@ -816,14 +822,16 @@ scheduler.
 .IP "int \fBpth_mp_init\fR(int \fInschedulers\fR);" 4
 .IX Item "int pth_mp_init(int nschedulers);"
 This starts multi-scheduler mode with \fInschedulers\fR independent schedulers,
-each running on its own \s-1OS\s0 thread, and must be called (once) from the main
+each running on its own \s-1OS\s0 thread, and must be called from the main
 thread after \f(CW\*(C`pth_init\*(C'\fR(3) (or in place of the implicit initialization).
 \&\f(CW\*(C`pth_init()\*(C'\fR is equivalent to \f(CWpth_mp_init(1)\fR. Scheduler 0 is the calling
 (main) thread's scheduler; the other \fInschedulers\fR\-1 are created as new \s-1OS\s0
 threads. It returns \f(CW\*(C`TRUE\*(C'\fR on success and \f(CW\*(C`FALSE\*(C'\fR with \f(CW\*(C`errno\*(C'\fR set on error
 (\f(CW\*(C`EINVAL\*(C'\fR for an out-of-range count, \f(CW\*(C`EPERM\*(C'\fR if not called from the primary
 scheduler, \f(CW\*(C`ENOSYS\*(C'\fR if the library was built without \f(CW\*(C`PTH_MP\*(C'\fR and
-\&\fInschedulers\fR is not 1).
+\&\fInschedulers\fR is not 1, \f(CW\*(C`ENOMEM\*(C'\fR or \f(CW\*(C`EAGAIN\*(C'\fR if a scheduler could not be
+started). At most 64 schedulers are supported. A later call with a larger
+count starts only the missing schedulers.
 .IP "int \fBpth_mp_shutdown\fR(void);" 4
 .IX Item "int pth_mp_shutdown(void);"
 This stops the auxiliary schedulers started by \f(CW\*(C`pth_mp_init\*(C'\fR(3) and returns to
@@ -961,7 +969,7 @@ attribute objects to pre-configure attributes for to be spawned threads.
 This initializes an attribute object \fIattr\fR to the default values:
 \&\f(CW\*(C`PTH_ATTR_PRIO\*(C'\fR := \f(CW\*(C`PTH_PRIO_STD\*(C'\fR, \f(CW\*(C`PTH_ATTR_NAME\*(C'\fR := `\f(CW\*(C`unknown\*(C'\fR',
 \&\f(CW\*(C`PTH_ATTR_DISPATCHES\*(C'\fR := \f(CW0\fR, \f(CW\*(C`PTH_ATTR_JOINABLE\*(C'\fR := \f(CW\*(C`TRUE\*(C'\fR,
-\&\f(CW\*(C`PTH_ATTR_CANCELSTATE\*(C'\fR := \f(CW\*(C`PTH_CANCEL_DEFAULT\*(C'\fR,
+\&\f(CW\*(C`PTH_ATTR_CANCEL_STATE\*(C'\fR := \f(CW\*(C`PTH_CANCEL_DEFAULT\*(C'\fR,
 \&\f(CW\*(C`PTH_ATTR_STACK_SIZE\*(C'\fR := 64*1024 and
 \&\f(CW\*(C`PTH_ATTR_STACK_ADDR\*(C'\fR := \f(CW\*(C`NULL\*(C'\fR. All other \f(CW\*(C`PTH_ATTR_*\*(C'\fR attributes are
 read-only attributes and don't receive default values in \fIattr\fR, because they
@@ -1199,17 +1207,11 @@ structure which holds the absolute time value calculated by adding \fIsec\fR and
 \&\fIusec\fR to the current time.
 .IP "Sfdisc_t *\fBpth_sfiodisc\fR(void);" 4
 .IX Item "Sfdisc_t *pth_sfiodisc(void);"
-This functions is always available, but only reasonably usable when \fBPth\fR
-was built with \fBSfio\fR support (\f(CW\*(C`\-\-with\-sfio\*(C'\fR option) and \f(CW\*(C`PTH_EXT_SFIO\*(C'\fR is
-then defined by \f(CW\*(C`pth.h\*(C'\fR. It is useful for applications which want to use the
-comprehensive \fBSfio\fR I/O library with the \fBPth\fR threading library. Then this
-function can be used to get an \fBSfio\fR discipline structure (\f(CW\*(C`Sfdisc_t\*(C'\fR)
-which can be pushed onto \fBSfio\fR streams (\f(CW\*(C`Sfio_t\*(C'\fR) in order to let this
-stream use \fBpth_read\fR\|(3)/\fBpth_write\fR\|(2) instead of \fBread\fR\|(2)/\fBwrite\fR\|(2). The benefit
-is that this way I/O on the \fBSfio\fR stream does only block the current thread
-instead of the whole process. The application has to \fBfree\fR\|(3) the \f(CW\*(C`Sfdisc_t\*(C'\fR
-structure when it is no longer needed. The Sfio package can be found at
-http://www.research.att.com/sw/tools/sfio/.
+\&\fBSfio\fR support is not built in this version: \f(CW\*(C`PTH_EXT_SFIO\*(C'\fR is always 0
+and this function always fails with \f(CW\*(C`ENOSYS\*(C'\fR. It is declared on \s-1POSIX\s0
+platforms only and is kept for source compatibility. It used to return an
+\&\fBSfio\fR discipline structure (\f(CW\*(C`Sfdisc_t\*(C'\fR) which let an \fBSfio\fR stream use
+\&\fBpth_read\fR\|(3)/\fBpth_write\fR\|(3) instead of \fBread\fR\|(2)/\fBwrite\fR\|(2).
 .SS "Cancellation Management"
 .IX Subsection "Cancellation Management"
 \&\fBPth\fR supports \s-1POSIX\s0 style thread cancellation via \fBpth_cancel\fR\|(3) and the
@@ -1224,8 +1226,10 @@ state is a combination of \f(CW\*(C`PTH_CANCEL_ENABLE\*(C'\fR or \f(CW\*(C`PTH_C
 \&\f(CW\*(C`PTH_CANCEL_DEFERRED\*(C'\fR or \f(CW\*(C`PTH_CANCEL_ASYNCHRONOUS\*(C'\fR.
 \&\f(CW\*(C`PTH_CANCEL_ENABLE|PTH_CANCEL_DEFERRED\*(C'\fR (or \f(CW\*(C`PTH_CANCEL_DEFAULT\*(C'\fR) is the
 default state where cancellation is possible but only at cancellation points.
-Use \f(CW\*(C`PTH_CANCEL_DISABLE\*(C'\fR to complete disable cancellation for a thread and
-\&\f(CW\*(C`PTH_CANCEL_ASYNCHRONOUS\*(C'\fR for allowing asynchronous cancellations, i.e.,
+With \f(CW\*(C`PTH_CANCEL_DISABLE\*(C'\fR, a cancellation request stays pending without
+interrupting waits. After restoring \f(CW\*(C`PTH_CANCEL_DEFAULT\*(C'\fR, the next
+cancellation point acts on the request.
+Use \f(CW\*(C`PTH_CANCEL_ASYNCHRONOUS\*(C'\fR for allowing asynchronous cancellations, i.e.,
 cancellations which can happen at any time.
 .IP "void \fBpth_cancel_point\fR(void);" 4
 .IX Item "void pth_cancel_point(void);"
@@ -1238,6 +1242,30 @@ no side-effect and returns immediately. Else it calls
 \&\fBPth\fR has a very flexible event facility which is linked into the scheduler
 through the \fBpth_wait\fR\|(3) function. The following functions provide the handling
 of event rings.
+.IP "pth_event_t \fBpth_socket_event\fR(pth_socket_t \fIs\fR, unsigned long \fIgoals\fR);" 4
+.IX Item "pth_event_t pth_socket_event(pth_socket_t s, unsigned long goals);"
+Create a socket event with one or more of \f(CW\*(C`PTH_UNTIL_FD_READABLE\*(C'\fR,
+\&\f(CW\*(C`PTH_UNTIL_FD_WRITEABLE\*(C'\fR and \f(CW\*(C`PTH_UNTIL_FD_EXCEPTION\*(C'\fR. The handle type
+\&\f(CW\*(C`pth_socket_t\*(C'\fR is \f(CW\*(C`int\*(C'\fR on Unix and \f(CW\*(C`SOCKET\*(C'\fR on native Windows.
+Pass a pointer to that type to \fBpth_event_extract\fR\|(3).
+.Sp
+On native Windows, \f(CW\*(C`PTH_EVENT_FD\*(C'\fR supports only Winsock sockets.
+Use a separate event for each waiter. Set the socket to nonblocking mode
+before use. \fBA blocking native call stalls the entire scheduler.\fR
+After \fBpth_wait\fR\|(3), check the event status and retry the operation.
+Readiness can also indicate \s-1EOF\s0 or an error.
+.IP "int \fBpth_socket_close\fR(pth_socket_t \fIs\fR);" 4
+.IX Item "int pth_socket_close(pth_socket_t s);"
+Native Windows only. The first cooperative socket operation or successful
+wait registration assigns the socket to its scheduler. The assignment
+persists across waits. I/O, wait or close from a different scheduler
+fails with \f(CW\*(C`EBUSY\*(C'\fR. Close the
+socket through this function on the owner before scheduler shutdown.
+Direct closesocket calls on managed sockets are unsupported.
+.Sp
+Returns zero on success and \-1 on error. Pending events for a socket
+closed this way count as \f(CW\*(C`PTH_STATUS_FAILED\*(C'\fR in \fBpth_wait\fR\|(3), with
+\&\f(CW\*(C`errno\*(C'\fR set to \f(CW\*(C`EBADF\*(C'\fR. Free those events before reusing the handle.
 .IP "pth_event_t \fBpth_event\fR(unsigned long \fIspec\fR, ...);" 4
 .IX Item "pth_event_t pth_event(unsigned long spec, ...);"
 This creates a new event ring consisting of a single initial event.  The type
@@ -1250,8 +1278,12 @@ available:
 This is a file descriptor event. One or more of \f(CW\*(C`PTH_UNTIL_FD_READABLE\*(C'\fR,
 \&\f(CW\*(C`PTH_UNTIL_FD_WRITEABLE\*(C'\fR or \f(CW\*(C`PTH_UNTIL_FD_EXCEPTION\*(C'\fR have to be OR-ed into
 \&\fIspec\fR to specify on which state of the file descriptor you want to wait.  The
-file descriptor itself has to be given as an additional argument.  Example:
-`\f(CW\*(C`pth_event(PTH_EVENT_FD|PTH_UNTIL_FD_READABLE, fd)\*(C'\fR'.
+file descriptor itself has to be given as an additional argument of type
+\&\f(CW\*(C`pth_socket_t\*(C'\fR (\f(CW\*(C`int\*(C'\fR on \s-1POSIX\s0 platforms, \f(CW\*(C`SOCKET\*(C'\fR on native Windows, where
+\&\fBpth_socket_event\fR\|(3) is the safer way to create this event).  Example:
+`\f(CW\*(C`pth_event(PTH_EVENT_FD|PTH_UNTIL_FD_READABLE, fd)\*(C'\fR'. A library built with
+the \fBselect\fR\|(2) backend (\f(CW\*(C`PTH_SCHED_POLL=OFF\*(C'\fR) rejects descriptors at or above
+\&\f(CW\*(C`FD_SETSIZE\*(C'\fR with \f(CW\*(C`EBADF\*(C'\fR.
 .ie n .IP """PTH_EVENT_SELECT""" 4
 .el .IP "\f(CWPTH_EVENT_SELECT\fR" 4
 .IX Item "PTH_EVENT_SELECT"
@@ -1280,7 +1312,7 @@ the second additional argument. Keep in mind that the \fBPth\fR scheduler doesn'
 block signals automatically.  So when you want to wait for a signal with this
 event you've to block it via \fBsigprocmask\fR\|(2) or it will be delivered without
 your notice. Example: `\f(CW\*(C`sigemptyset(&set); sigaddset(&set, SIGINT);
-pth_event(PTH_EVENT_SIG, &set, &sig);\*(C'\fR'.
+pth_event(PTH_EVENT_SIGS, &set, &sig);\*(C'\fR'.
 .ie n .IP """PTH_EVENT_TIME""" 4
 .el .IP "\f(CWPTH_EVENT_TIME\fR" 4
 .IX Item "PTH_EVENT_TIME"
@@ -1354,8 +1386,8 @@ single-event rings created by \fBpth_event\fR\|(3).
 This isolates the event \fIev\fR from possibly appended events in the event ring.
 When in \fIev\fR only one event exists, this returns \f(CW\*(C`NULL\*(C'\fR. When remaining
 events exists, they form a new event ring which is returned.
-.IP "pth_event_t \fBpth_event_walk\fR(pth_event_t \fIev\fR, int \fIdirection\fR);" 4
-.IX Item "pth_event_t pth_event_walk(pth_event_t ev, int direction);"
+.IP "pth_event_t \fBpth_event_walk\fR(pth_event_t \fIev\fR, unsigned int \fIdirection\fR);" 4
+.IX Item "pth_event_t pth_event_walk(pth_event_t ev, unsigned int direction);"
 This walks to the next (when \fIdirection\fR is \f(CW\*(C`PTH_WALK_NEXT\*(C'\fR) or previews
 (when \fIdirection\fR is \f(CW\*(C`PTH_WALK_PREV\*(C'\fR) event in the event ring \fIev\fR and
 returns this new reached event. Additionally \f(CW\*(C`PTH_UNTIL_OCCURRED\*(C'\fR can be
@@ -1459,8 +1491,8 @@ current thread. When \fIexecute\fR is \f(CW\*(C`TRUE\*(C'\fR the routine is addi
 .IX Subsection "Process Forking"
 The following functions provide some special support for process forking
 situations inside the threading environment.
-.IP "int \fBpth_atfork_push\fR(void (*\fIprepare\fR)(void *), void (*)(void *\fIparent\fR), void (*)(void *\fIchild\fR), void *\fIarg\fR);" 4
-.IX Item "int pth_atfork_push(void (*prepare)(void *), void (*)(void *parent), void (*)(void *child), void *arg);"
+.IP "int \fBpth_atfork_push\fR(void (*\fIprepare\fR)(void *), void (*\fIparent\fR)(void *), void (*\fIchild\fR)(void *), void *\fIarg\fR);" 4
+.IX Item "int pth_atfork_push(void (*prepare)(void *), void (*parent)(void *), void (*child)(void *), void *arg);"
 This function declares forking handlers to be called before and after
 \&\fBpth_fork\fR\|(3), in the context of the thread that called \fBpth_fork\fR\|(3). The
 \&\fIprepare\fR handler is called before \fBfork\fR\|(2) processing commences. The
@@ -1487,7 +1519,7 @@ while in the child process all threads are gone except for the scheduler and
 the calling thread. When you really want to duplicate all threads in the
 current process you should use \fBfork\fR\|(2) directly. But this is usually not
 reasonable. Additionally this function takes care of forking handlers as
-established by \fBpth_fork_push\fR\|(3).
+established by \fBpth_atfork_push\fR\|(3).
 .SS "Synchronization"
 .IX Subsection "Synchronization"
 The following functions provide synchronization support via mutual exclusion
@@ -1496,7 +1528,9 @@ and barriers (\fBbarrier\fR). Keep in mind that in a non-preemptive threading
 system like \fBPth\fR this might sound unnecessary at the first look, because a
 thread isn't interrupted by the system. Actually when you have a critical code
 section which doesn't contain any \fBpth_xxx()\fR functions, you don't need any
-mutex to protect it, of course.
+mutex to protect it, of course. That is true only while a single scheduler
+runs: after \fBpth_mp_init\fR\|(3) has started more, data shared between threads on
+different schedulers always needs one.
 .PP
 But when your critical code section contains any \fBpth_xxx()\fR function the chance
 is high that these temporarily switch to the scheduler. And this way other
@@ -1531,6 +1565,14 @@ to acquire a mutex more than once before its released. But it then also has be
 released the same number of times until the mutex is again lockable by others.
 When \fItry\fR is \f(CW\*(C`TRUE\*(C'\fR this function never suspends execution. Instead it
 returns \f(CW\*(C`FALSE\*(C'\fR with \f(CW\*(C`errno\*(C'\fR set to \f(CW\*(C`EBUSY\*(C'\fR.
+.Sp
+If registration of an extra event fails, the call returns \f(CW\*(C`FALSE\*(C'\fR with
+the registration error in \f(CW\*(C`errno\*(C'\fR. The same applies to \fBpth_rwlock_acquire\fR\|(3).
+.Sp
+A release can select the caller at the moment an extra event occurs. The
+release then takes precedence. The call acquires the mutex and returns
+\&\f(CW\*(C`TRUE\*(C'\fR, although the status of the extra event shows that it occurred.
+The same applies to \fBpth_rwlock_acquire\fR\|(3).
 .IP "int \fBpth_mutex_release\fR(pth_mutex_t *\fImutex\fR);" 4
 .IX Item "int pth_mutex_release(pth_mutex_t *mutex);"
 This decrements the recursion locking count on \fImutex\fR and when it is zero it
@@ -1565,7 +1607,8 @@ function is called. The execution of the current thread is then suspended
 either until the events in \fIev\fR occurred (when \fIev\fR is not \f(CW\*(C`NULL\*(C'\fR) or
 \&\fIcond\fR was notified by another thread via \fBpth_cond_notify\fR\|(3).  While the
 thread is waiting, \fImutex\fR is released. Before it returns \fImutex\fR is
-reacquired.
+reacquired. This also applies when registration of an extra event fails.
+In that case the call returns \f(CW\*(C`FALSE\*(C'\fR with the registration error in \f(CW\*(C`errno\*(C'\fR.
 .IP "int \fBpth_cond_notify\fR(pth_cond_t *\fIcond\fR, int \fIbroadcast\fR);" 4
 .IX Item "int pth_cond_notify(pth_cond_t *cond, int broadcast);"
 This notified one or all threads which are waiting on \fIcond\fR.  When
@@ -1637,9 +1680,67 @@ instead of \f(CW\*(C`TRUE\*(C'\fR. These are the only errors possible.
 .IX Item "int pth_uctx_destroy(pth_uctx_t uctx);"
 This function destroys the user-space context in \fIuctx\fR. The run-time
 stack associated with the user-space context is deallocated only if it
-was not given by the application (see \fIsk_addr\fR of \fBpth_uctx_create\fR\|(3)).
+was not given by the application (see \fIsk_addr\fR of \fBpth_uctx_make\fR\|(3)).
 If \fIuctx\fR is \f(CW\*(C`NULL\*(C'\fR, \f(CW\*(C`FALSE\*(C'\fR is returned instead of \f(CW\*(C`TRUE\*(C'\fR. This is
 the only error possible.
+.SS "Native Windows capabilities"
+.IX Subsection "Native Windows capabilities"
+Check \f(CW\*(C`PTH_HAVE_POSIX\*(C'\fR before using POSIX-only declarations. The native
+Windows x64 package exports the CMake target \f(CW\*(C`pth::pth\*(C'\fR, including its
+Winsock dependency and the \f(CW\*(C`PTH_MP\*(C'\fR definition when enabled.
+.PP
+.Vb 10
+\& Facility                      Native Windows x64
+\& Spawn, yield, join, cancel     Windows fibers
+\& Parallel schedulers           C11 workers with PTH_MP
+\& Mutexes, conditions, keys     Supported
+\& Timers and message ports      Supported
+\& PTH_EVENT_FD                  Winsock sockets via wepoll
+\& Cooperative TCP and UDP       Supported
+\& Select and signal events      Fail with ENOSYS
+\& User\-supplied stack address   Fails with ENOSYS
+\& pth_nap, pth_sleep, pth_usleep Supported
+\& POSIX file and pipe I/O       Unavailable
+\& fork and POSIX signals        Unavailable
+\& pth_raise, pth_fdmode         Unavailable
+\& pth_waitpid, pth_system       Unavailable
+\& User\-space contexts (pth_uctx) Unavailable
+.Ve
+.PP
+The port requires Windows 10 or newer on x64 and is built as a static
+library with \s-1MSVC\s0 from Visual Studio 2022 17.8 or newer.
+.PP
+Timed waits end on a system timer tick, which is 15.6 milliseconds
+unless some program has requested a finer interval. A \fBpth_nap\fR\|(3) of one
+millisecond therefore usually lasts about 16. Pth does not change the
+timer interval. An application that needs finer timers calls
+\&\f(CWtimeBeginPeriod(1)\fR itself.
+.PP
+A blocking native call stalls all green threads on the calling scheduler.
+Initialize and shut down Pth on the same ordinary Windows thread.
+Join workers' green threads before calling \f(CW\*(C`pth_mp_shutdown\*(C'\fR and \f(CW\*(C`pth_kill\*(C'\fR.
+.SS "Native Windows Socket \s-1API\s0"
+.IX Subsection "Native Windows Socket API"
+The native Windows build provides \fBpth_connect\fR\|(3), \fBpth_accept\fR\|(3),
+\&\fBpth_recv\fR\|(3), \fBpth_send\fR\|(3), \fBpth_recvfrom\fR\|(3), \fBpth_sendto\fR\|(3) and their
+\&\f(CW\*(C`_ev\*(C'\fR variants. The \s-1POSIX\s0 signatures below apply to Unix. On Windows,
+use \f(CW\*(C`pth_socket_t\*(C'\fR for socket handles, \f(CW\*(C`int\*(C'\fR for address lengths and
+\&\f(CW\*(C`int *\*(C'\fR for address length pointers. Accept returns \f(CW\*(C`INVALID_SOCKET\*(C'\fR
+on failure. Other calls return \f(CW\*(C`int\*(C'\fR with \f(CW\*(C`SOCKET_ERROR\*(C'\fR on failure.
+Winsock failures set \f(CW\*(C`errno\*(C'\fR and preserve the native error for
+\&\f(CW\*(C`WSAGetLastError()\*(C'\fR.
+.PP
+The wrappers set nonblocking mode on first use and leave it enabled.
+Do not change it back. A newly accepted socket is nonblocking and can
+be handed to a worker before first use. Use \fBpth_socket_close\fR\|(3) on the
+owner scheduler when finished. A stream write may transfer fewer bytes
+than requested. Retry the remaining bytes. Buffer lengths above \f(CW\*(C`INT_MAX\*(C'\fR
+fail with \f(CW\*(C`EMSGSIZE\*(C'\fR. \f(CW\*(C`MSG_WAITALL\*(C'\fR fails with \f(CW\*(C`EOPNOTSUPP\*(C'\fR.
+.PP
+An extra event that interrupts a wait yields \f(CW\*(C`EINTR\*(C'\fR. Inspect the event
+status to identify the cause. The caller retains ownership of the event
+ring. Close an interrupted connect socket to abandon the pending Winsock
+operation. A socket closed during a wait causes \f(CW\*(C`EBADF\*(C'\fR.
 .SS "Generalized \s-1POSIX\s0 Replacement \s-1API\s0"
 .IX Subsection "Generalized POSIX Replacement API"
 The following functions are generalized replacements functions for the \s-1POSIX
@@ -1674,8 +1775,8 @@ argument \fIev\fR. When \fBpth_select\fR\|(3) suspends the current threads execu
 usually only uses the I/O event on \fIrfds\fR, \fIwfds\fR and \fIefds\fR to awake. With
 this function any number of extra events can be used to awake the current
 thread (remember that \fIev\fR actually is an event \fIring\fR).
-.IP "int \fBpth_poll_ev\fR(struct pollfd *\fIfds\fR, unsigned int \fInfd\fR, int \fItimeout\fR, pth_event_t \fIev\fR);" 4
-.IX Item "int pth_poll_ev(struct pollfd *fds, unsigned int nfd, int timeout, pth_event_t ev);"
+.IP "int \fBpth_poll_ev\fR(struct pollfd *\fIfds\fR, nfds_t \fInfd\fR, int \fItimeout\fR, pth_event_t \fIev\fR);" 4
+.IX Item "int pth_poll_ev(struct pollfd *fds, nfds_t nfd, int timeout, pth_event_t ev);"
 This is equal to \fBpth_poll\fR\|(3) (see below), but has an additional event argument
 \&\fIev\fR. When \fBpth_poll\fR\|(3) suspends the current threads execution it usually only
 uses the I/O event on \fIfds\fR to awake. With this function any number of extra
@@ -1839,8 +1940,8 @@ the higher-resolution \f(CW\*(C`struct timespec\*(C'\fR is passed instead of the
 lower-resolution \f(CW\*(C`struct timeval\*(C'\fR and that a signal mask is specified
 which is temporarily set while waiting for input. For more details about
 the arguments and return code semantics see \fBpselect\fR\|(2) and \fBselect\fR\|(2).
-.IP "int \fBpth_poll\fR(struct pollfd *\fIfds\fR, unsigned int \fInfd\fR, int \fItimeout\fR);" 4
-.IX Item "int pth_poll(struct pollfd *fds, unsigned int nfd, int timeout);"
+.IP "int \fBpth_poll\fR(struct pollfd *\fIfds\fR, nfds_t \fInfd\fR, int \fItimeout\fR);" 4
+.IX Item "int pth_poll(struct pollfd *fds, nfds_t nfd, int timeout);"
 This is a variant of the SysV \fBpoll\fR\|(2) function. It examines the I/O
 descriptors which are passed in the array \fIfds\fR to see if some of them are
 ready for reading, are ready for writing, or have an exceptional condition
@@ -1921,12 +2022,17 @@ listening on \s-1TCP\s0 port 12345 and displaying the current time to the
 socket when a connection was established. For each incoming connection a
 thread is spawned. Additionally, to see more multithreading, a useless
 ticker thread runs simultaneously which outputs the current time to
-\&\f(CW\*(C`stderr\*(C'\fR every 5 seconds. The example contains \fIno\fR error checking and
-is \fIonly\fR intended to show you the look and feel of \fBPth\fR.
+\&\f(CW\*(C`stdout\*(C'\fR every 5 seconds. The example contains \fIno\fR error checking and
+is \fIonly\fR intended to show you the look and feel of \fBPth\fR. It is for
+\&\s-1POSIX\s0 platforms; \f(CW\*(C`test_windows_netio.c\*(C'\fR in the source tree shows the
+native Windows socket calls.
 .PP
-.Vb 11
+.Vb 10
 \& #include <stdio.h>
 \& #include <stdlib.h>
+\& #include <stdint.h>
+\& #include <string.h>
+\& #include <time.h>
 \& #include <errno.h>
 \& #include <sys/types.h>
 \& #include <sys/socket.h>
@@ -1942,7 +2048,7 @@ is \fIonly\fR intended to show you the look and feel of \fBPth\fR.
 \& /* the socket connection handler thread */
 \& static void *handler(void *_arg)
 \& {
-\&     int fd = (int)_arg;
+\&     int fd = (int)(intptr_t)_arg;
 \&     time_t now;
 \&     char *ct;
 \&
@@ -1953,7 +2059,7 @@ is \fIonly\fR intended to show you the look and feel of \fBPth\fR.
 \&     return NULL;
 \& }
 \&
-\& /* the stderr time ticker thread */
+\& /* the time ticker thread */
 \& static void *ticker(void *_arg)
 \& {
 \&     time_t now;
@@ -1977,7 +2083,7 @@ is \fIonly\fR intended to show you the look and feel of \fBPth\fR.
 \&     struct sockaddr_in sar;
 \&     struct protoent *pe;
 \&     struct sockaddr_in peer_addr;
-\&     int peer_len;
+\&     socklen_t peer_len;
 \&     int sa, sw;
 \&     int port;
 \&
@@ -2002,383 +2108,112 @@ is \fIonly\fR intended to show you the look and feel of \fBPth\fR.
 \&     for (;;) {
 \&         peer_len = sizeof(peer_addr);
 \&         sw = pth_accept(sa, (struct sockaddr *)&peer_addr, &peer_len);
-\&         pth_spawn(attr, handler, (void *)sw);
+\&         pth_spawn(attr, handler, (void *)(intptr_t)sw);
 \&     }
 \& }
 .Ve
 .SH "BUILD ENVIRONMENTS"
 .IX Header "BUILD ENVIRONMENTS"
-In this section we will discuss the canonical ways to establish the build
-environment for a \fBPth\fR based program. The possibilities supported by \fBPth\fR
-range from very simple environments to rather complex ones.
-.SS "Manual Build Environment (Novice)"
-.IX Subsection "Manual Build Environment (Novice)"
-As a first example, assume we have the above test program staying in the
-source file \f(CW\*(C`foo.c\*(C'\fR. Then we can create a very simple build environment by
-just adding the following \f(CW\*(C`Makefile\*(C'\fR:
+\&\fBPth\fR is built and installed with CMake; see the \f(CW\*(C`INSTALL\*(C'\fR file. The
+Autoconf build of earlier versions, the \f(CW\*(C`pth\-config\*(C'\fR script and the
+\&\f(CW\*(C`pth.m4\*(C'\fR macro file no longer exist. A program can be built against
+\&\fBPth\fR in three ways.
+.SS "pkg-config (\s-1POSIX\s0 platforms)"
+.IX Subsection "pkg-config (POSIX platforms)"
+The installation provides a \f(CW\*(C`pth.pc\*(C'\fR file. Assuming the example above is
+in \f(CW\*(C`foo.c\*(C'\fR:
 .PP
-.Vb 10
-\& $ vi Makefile
-\& | CC      = cc
-\& | CFLAGS  = \`pth\-config \-\-cflags\`
-\& | LDFLAGS = \`pth\-config \-\-ldflags\`
-\& | LIBS    = \`pth\-config \-\-libs\`
-\& |
-\& | all: foo
-\& | foo: foo.o
-\& |     $(CC) $(LDFLAGS) \-o foo foo.o $(LIBS)
-\& | foo.o: foo.c
-\& |     $(CC) $(CFLAGS) \-c foo.c
-\& | clean:
-\& |     rm \-f foo foo.o
+.Vb 3
+\& CC      = cc
+\& CFLAGS  = \`pkg\-config \-\-cflags pth\`
+\& LIBS    = \`pkg\-config \-\-libs pth\`
+\&
+\& foo: foo.o
+\&     $(CC) \-o foo foo.o $(LIBS)
+\& foo.o: foo.c
+\&     $(CC) $(CFLAGS) \-c foo.c
 .Ve
 .PP
-This imports the necessary compiler and linker flags on-the-fly from the
-\&\fBPth\fR installation via its \f(CW\*(C`pth\-config\*(C'\fR program. This approach is
-straight-forward and works fine for small projects.
-.SS "Autoconf Build Environment (Advanced)"
-.IX Subsection "Autoconf Build Environment (Advanced)"
-The previous approach is simple but inflexible. First, to speed up
-building, it would be nice to not expand the compiler and linker flags
-every time the compiler is started. Second, it would be useful to
-also be able to build against uninstalled \fBPth\fR, that is, against
-a \fBPth\fR source tree which was just configured and built, but not
-installed. Third, it would be also useful to allow checking of the
-\&\fBPth\fR version to make sure it is at least a minimum required version.
-And finally, it would be also great to make sure \fBPth\fR works correctly
-by first performing some sanity compile and run-time checks. All this
-can be done if we use \s-1GNU\s0 \fBautoconf\fR and the \f(CW\*(C`AC_CHECK_PTH\*(C'\fR macro
-provided by \fBPth\fR. For this, we establish the following three files:
+When linking against a static \f(CW\*(C`libpth.a\*(C'\fR that was built with \f(CW\*(C`PTH_MP\*(C'\fR
+(the default), use \f(CW\*(C`pkg\-config \-\-static \-\-libs pth\*(C'\fR, which adds
+\&\f(CW\*(C`\-pthread\*(C'\fR.
+.SS "CMake subdirectory (all platforms)"
+.IX Subsection "CMake subdirectory (all platforms)"
+Place the \fBPth\fR source tree in a subdirectory of your project, here
+\&\f(CW\*(C`pth/\*(C'\fR, and link the \f(CW\*(C`pth\*(C'\fR target:
 .PP
-First we again need the \f(CW\*(C`Makefile\*(C'\fR, but this time it contains \fBautoconf\fR
-placeholders and additional cleanup targets. And we create it under the name
-\&\f(CW\*(C`Makefile.in\*(C'\fR, because it is now an input file for \fBautoconf\fR:
-.PP
-.Vb 10
-\& $ vi Makefile.in
-\& | CC      = @CC@
-\& | CFLAGS  = @CFLAGS@
-\& | LDFLAGS = @LDFLAGS@
-\& | LIBS    = @LIBS@
-\& |
-\& | all: foo
-\& | foo: foo.o
-\& |     $(CC) $(LDFLAGS) \-o foo foo.o $(LIBS)
-\& | foo.o: foo.c
-\& |     $(CC) $(CFLAGS) \-c foo.c
-\& | clean:
-\& |     rm \-f foo foo.o
-\& | distclean:
-\& |     rm \-f foo foo.o
-\& |     rm \-f config.log config.status config.cache
-\& |     rm \-f Makefile
+.Vb 3
+\& add_subdirectory(pth)
+\& add_executable(foo foo.c)
+\& target_link_libraries(foo PRIVATE pth)
 .Ve
 .PP
-Because \fBautoconf\fR generates additional files, we added a canonical
-\&\f(CW\*(C`distclean\*(C'\fR target which cleans this up. Secondly, we wrote
-\&\f(CW\*(C`configure.ac\*(C'\fR, a (minimal) \fBautoconf\fR script specification:
+Set \f(CW\*(C`PTH_BUILD_TESTS\*(C'\fR to \f(CW\*(C`OFF\*(C'\fR beforehand to skip the test programs.
+.SS "CMake package (native Windows)"
+.IX Subsection "CMake package (native Windows)"
+The Windows installation and \s-1ZIP\s0 package export a CMake package:
 .PP
-.Vb 4
-\& $ vi configure.ac
-\& | AC_INIT(Makefile.in)
-\& | AC_CHECK_PTH(1.3.0)
-\& | AC_OUTPUT(Makefile)
+.Vb 3
+\& find_package(pth CONFIG REQUIRED)
+\& add_executable(foo foo.c)
+\& target_link_libraries(foo PRIVATE pth::pth)
 .Ve
 .PP
-Then we let \fBautoconf\fR's \f(CW\*(C`aclocal\*(C'\fR program generate for us an \f(CW\*(C`aclocal.m4\*(C'\fR
-file containing \fBPth\fR's \f(CW\*(C`AC_CHECK_PTH\*(C'\fR macro. Then we generate the final
-\&\f(CW\*(C`configure\*(C'\fR script out of this \f(CW\*(C`aclocal.m4\*(C'\fR file and the \f(CW\*(C`configure.ac\*(C'\fR
-file:
+The \f(CW\*(C`pth::pth\*(C'\fR target supplies the include path, the Winsock and
+synchronization libraries and the \f(CW\*(C`PTH_MP\*(C'\fR definition. The
+\&\f(CW\*(C`windows\-consumer\*(C'\fR directory of the source tree is a complete example.
+The \s-1POSIX\s0 installation does not export a CMake package; use pkg-config
+there.
+.SH "SYSTEM CALLS"
+.IX Header "SYSTEM CALLS"
+\&\fBPth\fR uses an explicit \s-1API,\s0 including for system calls. You have to call
+\&\fBpth_read\fR\|(3) when you need a thread-aware \fBread\fR\|(2): with the standard \fBread\fR\|(2)
+the whole scheduler, and every thread on it, is blocked until the call
+returns. The same holds for the other blocking calls that have a \f(CW\*(C`pth_\*(C'\fR
+counterpart, and for library code that calls them internally, including the
+vendor's \fBstdio\fR.
 .PP
-.Vb 2
-\& $ aclocal \-\-acdir=\`pth\-config \-\-acdir\`
-\& $ autoconf
-.Ve
-.PP
-After these steps, the working directory should look similar to this:
-.PP
-.Vb 6
-\& $ ls \-l
-\& \-rw\-r\-\-r\-\-  1 rse  users    176 Nov  3 11:11 Makefile.in
-\& \-rw\-r\-\-r\-\-  1 rse  users  15314 Nov  3 11:16 aclocal.m4
-\& \-rwxr\-xr\-x  1 rse  users  52045 Nov  3 11:16 configure
-\& \-rw\-r\-\-r\-\-  1 rse  users     63 Nov  3 11:11 configure.ac
-\& \-rw\-r\-\-r\-\-  1 rse  users   4227 Nov  3 11:11 foo.c
-.Ve
-.PP
-If we now run \f(CW\*(C`configure\*(C'\fR we get a correct \f(CW\*(C`Makefile\*(C'\fR which
-immediately can be used to build \f(CW\*(C`foo\*(C'\fR (assuming that \fBPth\fR is already
-installed somewhere, so that \f(CW\*(C`pth\-config\*(C'\fR is in \f(CW$PATH\fR):
-.PP
-.Vb 10
-\& $ ./configure
-\& creating cache ./config.cache
-\& checking for gcc... gcc
-\& checking whether the C compiler (gcc   ) works... yes
-\& checking whether the C compiler (gcc   ) is a cross\-compiler... no
-\& checking whether we are using GNU C... yes
-\& checking whether gcc accepts \-g... yes
-\& checking how to run the C preprocessor... gcc \-E
-\& checking for GNU Pth... version 1.3.0, installed under /usr/local
-\& updating cache ./config.cache
-\& creating ./config.status
-\& creating Makefile
-\& rse@en1:/e/gnu/pth/ac
-\& $ make
-\& gcc \-g \-O2 \-I/usr/local/include \-c foo.c
-\& gcc \-L/usr/local/lib \-o foo foo.o \-lpth
-.Ve
-.PP
-If \fBPth\fR is installed in non-standard locations or \f(CW\*(C`pth\-config\*(C'\fR
-is not in \f(CW$PATH\fR, one just has to drop the \f(CW\*(C`configure\*(C'\fR script
-a note about the location by running \f(CW\*(C`configure\*(C'\fR with the option
-\&\f(CW\*(C`\-\-with\-pth=\*(C'\fR\fIdir\fR (where \fIdir\fR is the argument which was used with
-the \f(CW\*(C`\-\-prefix\*(C'\fR option when \fBPth\fR was installed).
-.SS "Autoconf Build Environment with Local Copy of Pth (Expert)"
-.IX Subsection "Autoconf Build Environment with Local Copy of Pth (Expert)"
-Finally let us assume the \f(CW\*(C`foo\*(C'\fR program stays under either a \fI\s-1GPL\s0\fR or
-\&\fI\s-1LGPL\s0\fR distribution license and we want to make it a stand-alone package for
-easier distribution and installation.  That is, we don't want to oblige the
-end-user to install \fBPth\fR just to allow our \f(CW\*(C`foo\*(C'\fR package to
-compile. For this, it is a convenient practice to include the required
-libraries (here \fBPth\fR) into the source tree of the package (here \f(CW\*(C`foo\*(C'\fR).
-\&\fBPth\fR ships with all necessary support to allow us to easily achieve this
-approach. Say, we want \fBPth\fR in a subdirectory named \f(CW\*(C`pth/\*(C'\fR and this
-directory should be seamlessly integrated into the configuration and build
-process of \f(CW\*(C`foo\*(C'\fR.
-.PP
-First we again start with the \f(CW\*(C`Makefile.in\*(C'\fR, but this time it is a more
-advanced version which supports subdirectory movement:
-.PP
-.Vb 10
-\& $ vi Makefile.in
-\& | CC      = @CC@
-\& | CFLAGS  = @CFLAGS@
-\& | LDFLAGS = @LDFLAGS@
-\& | LIBS    = @LIBS@
-\& |
-\& | SUBDIRS = pth
-\& |
-\& | all: subdirs_all foo
-\& |
-\& | subdirs_all:
-\& |     @$(MAKE) $(MFLAGS) subdirs TARGET=all
-\& | subdirs_clean:
-\& |     @$(MAKE) $(MFLAGS) subdirs TARGET=clean
-\& | subdirs_distclean:
-\& |     @$(MAKE) $(MFLAGS) subdirs TARGET=distclean
-\& | subdirs:
-\& |     @for subdir in $(SUBDIRS); do \e
-\& |         echo "===> $$subdir ($(TARGET))"; \e
-\& |         (cd $$subdir; $(MAKE) $(MFLAGS) $(TARGET) || exit 1) || exit 1; \e
-\& |         echo "<=== $$subdir"; \e
-\& |     done
-\& |
-\& | foo: foo.o
-\& |     $(CC) $(LDFLAGS) \-o foo foo.o $(LIBS)
-\& | foo.o: foo.c
-\& |     $(CC) $(CFLAGS) \-c foo.c
-\& |
-\& | clean: subdirs_clean
-\& |     rm \-f foo foo.o
-\& | distclean: subdirs_distclean
-\& |     rm \-f foo foo.o
-\& |     rm \-f config.log config.status config.cache
-\& |     rm \-f Makefile
-.Ve
-.PP
-Then we create a slightly different \fBautoconf\fR script \f(CW\*(C`configure.ac\*(C'\fR:
-.PP
-.Vb 6
-\& $ vi configure.ac
-\& | AC_INIT(Makefile.in)
-\& | AC_CONFIG_AUX_DIR(pth)
-\& | AC_CHECK_PTH(1.3.0, subdir:pth \-\-disable\-tests)
-\& | AC_CONFIG_SUBDIRS(pth)
-\& | AC_OUTPUT(Makefile)
-.Ve
-.PP
-Here we provided a default value for \f(CW\*(C`foo\*(C'\fR's \f(CW\*(C`\-\-with\-pth\*(C'\fR option as the
-second argument to \f(CW\*(C`AC_CHECK_PTH\*(C'\fR which indicates that \fBPth\fR can be found in
-the subdirectory named \f(CW\*(C`pth/\*(C'\fR. Additionally we specified that the
-\&\f(CW\*(C`\-\-disable\-tests\*(C'\fR option of \fBPth\fR should be passed to the \f(CW\*(C`pth/\*(C'\fR
-subdirectory, because we need only to build the \fBPth\fR library itself. And we
-added a \f(CW\*(C`AC_CONFIG_SUBDIR\*(C'\fR call which indicates to \fBautoconf\fR that it should
-configure the \f(CW\*(C`pth/\*(C'\fR subdirectory, too. The \f(CW\*(C`AC_CONFIG_AUX_DIR\*(C'\fR directive
-was added just to make \fBautoconf\fR happy, because it wants to find a
-\&\f(CW\*(C`install.sh\*(C'\fR or \f(CW\*(C`shtool\*(C'\fR script if \f(CW\*(C`AC_CONFIG_SUBDIRS\*(C'\fR is used.
-.PP
-Now we let \fBautoconf\fR's \f(CW\*(C`aclocal\*(C'\fR program again generate for us an
-\&\f(CW\*(C`aclocal.m4\*(C'\fR file with the contents of \fBPth\fR's \f(CW\*(C`AC_CHECK_PTH\*(C'\fR macro.
-Finally we generate the \f(CW\*(C`configure\*(C'\fR script out of this \f(CW\*(C`aclocal.m4\*(C'\fR
-file and the \f(CW\*(C`configure.ac\*(C'\fR file.
-.PP
-.Vb 2
-\& $ aclocal \-\-acdir=\`pth\-config \-\-acdir\`
-\& $ autoconf
-.Ve
-.PP
-Now we have to create the \f(CW\*(C`pth/\*(C'\fR subdirectory itself. For this, we extract the
-\&\fBPth\fR distribution to the \f(CW\*(C`foo\*(C'\fR source tree and just rename it to \f(CW\*(C`pth/\*(C'\fR:
-.PP
-.Vb 2
-\& $ gunzip <pth\-X.Y.Z.tar.gz | tar xvf \-
-\& $ mv pth\-X.Y.Z pth
-.Ve
-.PP
-Optionally to reduce the size of the \f(CW\*(C`pth/\*(C'\fR subdirectory, we can strip down
-the \fBPth\fR sources to a minimum with the \fIstriptease\fR feature:
-.PP
-.Vb 4
-\& $ cd pth
-\& $ ./configure
-\& $ make striptease
-\& $ cd ..
-.Ve
-.PP
-After this the source tree of \f(CW\*(C`foo\*(C'\fR should look similar to this:
-.PP
-.Vb 10
-\& $ ls \-l
-\& \-rw\-r\-\-r\-\-  1 rse  users    709 Nov  3 11:51 Makefile.in
-\& \-rw\-r\-\-r\-\-  1 rse  users  16431 Nov  3 12:20 aclocal.m4
-\& \-rwxr\-xr\-x  1 rse  users  57403 Nov  3 12:21 configure
-\& \-rw\-r\-\-r\-\-  1 rse  users    129 Nov  3 12:21 configure.ac
-\& \-rw\-r\-\-r\-\-  1 rse  users   4227 Nov  3 11:11 foo.c
-\& drwxr\-xr\-x  2 rse  users   3584 Nov  3 12:36 pth
-\& $ ls \-l pth/
-\& \-rw\-rw\-r\-\-  1 rse  users   26344 Nov  1 20:12 COPYING
-\& \-rw\-rw\-r\-\-  1 rse  users    2042 Nov  3 12:36 Makefile.in
-\& \-rw\-rw\-r\-\-  1 rse  users    3967 Nov  1 19:48 README
-\& \-rw\-rw\-r\-\-  1 rse  users     340 Nov  3 12:36 README.1st
-\& \-rw\-rw\-r\-\-  1 rse  users   28719 Oct 31 17:06 config.guess
-\& \-rw\-rw\-r\-\-  1 rse  users   24274 Aug 18 13:31 config.sub
-\& \-rwxrwxr\-x  1 rse  users  155141 Nov  3 12:36 configure
-\& \-rw\-rw\-r\-\-  1 rse  users  162021 Nov  3 12:36 pth.c
-\& \-rw\-rw\-r\-\-  1 rse  users   18687 Nov  2 15:19 pth.h.in
-\& \-rw\-rw\-r\-\-  1 rse  users    5251 Oct 31 12:46 pth_acdef.h.in
-\& \-rw\-rw\-r\-\-  1 rse  users    2120 Nov  1 11:27 pth_acmac.h.in
-\& \-rw\-rw\-r\-\-  1 rse  users    2323 Nov  1 11:27 pth_p.h.in
-\& \-rw\-rw\-r\-\-  1 rse  users     946 Nov  1 11:27 pth_vers.c
-\& \-rw\-rw\-r\-\-  1 rse  users   26848 Nov  1 11:27 pthread.c
-\& \-rw\-rw\-r\-\-  1 rse  users   18772 Nov  1 11:27 pthread.h.in
-\& \-rwxrwxr\-x  1 rse  users   26188 Nov  3 12:36 shtool
-.Ve
-.PP
-Now when we configure and build the \f(CW\*(C`foo\*(C'\fR package it looks similar to this:
-.PP
-.Vb 10
-\& $ ./configure
-\& creating cache ./config.cache
-\& checking for gcc... gcc
-\& checking whether the C compiler (gcc   ) works... yes
-\& checking whether the C compiler (gcc   ) is a cross\-compiler... no
-\& checking whether we are using GNU C... yes
-\& checking whether gcc accepts \-g... yes
-\& checking how to run the C preprocessor... gcc \-E
-\& checking for GNU Pth... version 1.3.0, local under pth
-\& updating cache ./config.cache
-\& creating ./config.status
-\& creating Makefile
-\& configuring in pth
-\& running /bin/sh ./configure  \-\-enable\-subdir \-\-enable\-batch
-\& \-\-disable\-tests \-\-cache\-file=.././config.cache \-\-srcdir=.
-\& loading cache .././config.cache
-\& checking for gcc... (cached) gcc
-\& checking whether the C compiler (gcc   ) works... yes
-\& checking whether the C compiler (gcc   ) is a cross\-compiler... no
-\& [...]
-\& $ make
-\& ===> pth (all)
-\& ./shtool scpp \-o pth_p.h \-t pth_p.h.in \-Dcpp \-Cintern \-M \*(Aq==#==\*(Aq pth.c
-\& pth_vers.c
-\& gcc \-c \-I. \-O2 \-pipe pth.c
-\& gcc \-c \-I. \-O2 \-pipe pth_vers.c
-\& ar rc libpth.a pth.o pth_vers.o
-\& ranlib libpth.a
-\& <=== pth
-\& gcc \-g \-O2 \-Ipth \-c foo.c
-\& gcc \-Lpth \-o foo foo.o \-lpth
-.Ve
-.PP
-As you can see, \fBautoconf\fR now automatically configures the local
-(stripped down) copy of \fBPth\fR in the subdirectory \f(CW\*(C`pth/\*(C'\fR and the
-\&\f(CW\*(C`Makefile\*(C'\fR automatically builds the subdirectory, too.
-.SH "SYSTEM CALL WRAPPER FACILITY"
-.IX Header "SYSTEM CALL WRAPPER FACILITY"
-\&\fBPth\fR per default uses an explicit \s-1API,\s0 including the system calls. For
-instance you've to explicitly use \fBpth_read\fR\|(3) when you need a thread-aware
-\&\fBread\fR\|(3) and cannot expect that by just calling \fBread\fR\|(3) only the current thread
-is blocked. Instead with the standard \fBread\fR\|(3) call the whole process will be
-blocked. But because for some applications (mainly those consisting of lots of
-third-party stuff) this can be inconvenient.  Here it's required that a call
-to \fBread\fR\|(3) `magically' means \fBpth_read\fR\|(3). The problem here is that such
-magic \fBPth\fR cannot provide per default because it's not really portable.
-Nevertheless \fBPth\fR provides a two step approach to solve this problem:
-.SS "Soft System Call Mapping"
-.IX Subsection "Soft System Call Mapping"
-This variant is available on all platforms and can \fIalways\fR be enabled by
-building \fBPth\fR with \f(CW\*(C`\-\-enable\-syscall\-soft\*(C'\fR. This then triggers some
-\&\f(CW\*(C`#define\*(C'\fR's in the \f(CW\*(C`pth.h\*(C'\fR header which map for instance \fBread\fR\|(3) to
-\&\fBpth_read\fR\|(3), etc. Currently the following functions are mapped: \fBfork\fR\|(2),
-\&\fBnanosleep\fR\|(3), \fBusleep\fR\|(3), \fBsleep\fR\|(3), \fBsigwait\fR\|(3), \fBwaitpid\fR\|(2), \fBsystem\fR\|(3),
-\&\fBselect\fR\|(2), \fBpoll\fR\|(2), \fBconnect\fR\|(2), \fBaccept\fR\|(2), \fBread\fR\|(2), \fBwrite\fR\|(2), \fBrecv\fR\|(2),
-\&\fBsend\fR\|(2), \fBrecvfrom\fR\|(2), \fBsendto\fR\|(2).
-.PP
-The drawback of this approach is just that really all source files
-of the application where these function calls occur have to include
-\&\f(CW\*(C`pth.h\*(C'\fR, of course. And this also means that existing libraries,
-including the vendor's \fBstdio\fR, usually will still block the whole
-process if one of its I/O functions block.
-.SS "Hard System Call Mapping"
-.IX Subsection "Hard System Call Mapping"
-This variant is available only on those platforms where the \fBsyscall\fR\|(2)
-function exists and there it can be enabled by building \fBPth\fR with
-\&\f(CW\*(C`\-\-enable\-syscall\-hard\*(C'\fR. This then builds wrapper functions (for instances
-\&\fBread\fR\|(3)) into the \fBPth\fR library which internally call the real \fBPth\fR
-replacement functions (\fBpth_read\fR\|(3)). Currently the following functions
-are mapped: \fBfork\fR\|(2), \fBnanosleep\fR\|(3), \fBusleep\fR\|(3), \fBsleep\fR\|(3), \fBwaitpid\fR\|(2),
-\&\fBsystem\fR\|(3), \fBselect\fR\|(2), \fBpoll\fR\|(2), \fBconnect\fR\|(2), \fBaccept\fR\|(2), \fBread\fR\|(2), \fBwrite\fR\|(2).
-.PP
-The drawback of this approach is that it depends on \fBsyscall\fR\|(2) interface
-and prototype conflicts can occur while building the wrapper functions
-due to different function signatures in the vendor C header files.
-But the advantage of this mapping variant is that the source files of
-the application where these function calls occur have not to include
-\&\f(CW\*(C`pth.h\*(C'\fR and that existing libraries, including the vendor's \fBstdio\fR,
-magically become thread-aware (and then block only the current thread).
+Earlier versions offered two ways to redirect the standard calls: a \fIsoft
+system call mapping\fR (\f(CW\*(C`#define\*(C'\fR's in \f(CW\*(C`pth.h\*(C'\fR such as \f(CW\*(C`read\*(C'\fR to
+\&\f(CW\*(C`pth_read\*(C'\fR) and a \fIhard system call mapping\fR (wrapper functions named
+\&\fBread\fR\|(2) etc. built into the library). Both have been removed, together with
+the \f(CW\*(C`PTH_SYSCALL_SOFT\*(C'\fR and \f(CW\*(C`PTH_SYSCALL_HARD\*(C'\fR macros. An application that
+relied on the soft mapping can define the same macros itself, after
+including the system headers.
 .SH "IMPLEMENTATION NOTES"
 .IX Header "IMPLEMENTATION NOTES"
-\&\fBPth\fR is very portable because it has only one part which perhaps has
-to be ported to new platforms (the machine context initialization). But
-it is written in a way which works on mostly all Unix platforms which
-support \fBmakecontext\fR\|(2) or at least \fBsigstack\fR\|(2) or \fBsigaltstack\fR\|(2) [see
-\&\f(CW\*(C`pth_mctx.c\*(C'\fR for details]. Any other \fBPth\fR code is \s-1POSIX\s0 and \s-1ANSI C\s0
-based only.
+Only one part of \fBPth\fR has to be ported to a new platform: the machine
+context initialization and switch [see \f(CW\*(C`pth_mctx.c\*(C'\fR for details]. Three
+methods exist: \f(CW\*(C`mcsc\*(C'\fR, the SUSv2 \fBmakecontext\fR\|(2)/\fBswapcontext\fR\|(2) functions,
+the default on Linux and FreeBSD; \f(CW\*(C`bctx\*(C'\fR, a vendored assembler context
+switch from Boost.Context, the default on macOS; and \f(CW\*(C`fiber\*(C'\fR, Win32
+fibers, on native Windows [see \f(CW\*(C`pth_win32.c\*(C'\fR]. The \fBsetjmp\fR\|(3) and
+\&\fBsigaltstack\fR\|(2) based methods of earlier versions were removed. The
+remaining code is \s-1POSIX\s0 and \s-1ANSI C\s0 based, apart from the Windows backend.
 .PP
-The context switching is done via either SUSv2 \fBmakecontext\fR\|(2) or \s-1POSIX\s0
-make[sig]\fBsetjmp\fR\|(3) and [sig]\fBlongjmp\fR\|(3). Here all \s-1CPU\s0 registers, the
-program counter and the stack pointer are switched. Additionally the
-\&\fBPth\fR dispatcher switches also the global Unix \f(CW\*(C`errno\*(C'\fR variable [see
-\&\f(CW\*(C`pth_mctx.c\*(C'\fR for details] and the signal mask (either implicitly via
-\&\fBsigsetjmp\fR\|(3) or in an emulated way via explicit \fBsetprocmask\fR\|(2) calls).
+A context switch exchanges all \s-1CPU\s0 registers, the program counter and
+the stack pointer. Additionally the \fBPth\fR dispatcher switches the global
+\&\f(CW\*(C`errno\*(C'\fR variable and, on \s-1POSIX\s0 platforms, the signal mask via explicit
+\&\fBsigprocmask\fR\|(2) calls.
 .PP
-The \fBPth\fR event manager is mainly \fBselect\fR\|(2) and \fBgettimeofday\fR\|(2) based,
-i.e., the current time is fetched via \fBgettimeofday\fR\|(2) once per context
-switch for time calculations and all I/O events are implemented via a
-single central \fBselect\fR\|(2) call [see \f(CW\*(C`pth_sched.c\*(C'\fR for details].
+The \fBPth\fR event manager fetches the current time once per scheduling
+pass and waits for all I/O events of a scheduler in one central call.
+Which call depends on the build: \fBepoll\fR\|(7) on Linux and \fBkqueue\fR\|(2) on
+FreeBSD and macOS by default, \fBpoll\fR\|(2) or \fBselect\fR\|(2) as fallbacks, and
+\&\fBwepoll\fR on native Windows [see \f(CW\*(C`pth_sched.c\*(C'\fR, \f(CW\*(C`pth_win32.c\*(C'\fR and
+\&\f(CW\*(C`pth_wepoll.c\*(C'\fR for details].
 .PP
 The thread control block management is done via virtual priority
 queues without any additional data structure overhead. For this, the
 queue linkage attributes are part of the thread control blocks and the
 queues are actually implemented as rings with a selected element as the
-entry point [see \f(CW\*(C`pth_tcb.h\*(C'\fR and \f(CW\*(C`pth_pqueue.c\*(C'\fR for details].
+entry point [see \f(CW\*(C`pth_tcb.c\*(C'\fR and \f(CW\*(C`pth_pqueue.c\*(C'\fR for details].
 .PP
 Most time critical code sections (especially the dispatcher and event
 manager) are speeded up by inline functions (implemented as \s-1ANSI C\s0
 pre-processor macros). Additionally any debugging code is \fIcompletely\fR
-removed from the source when not built with \f(CW\*(C`\-DPTH_DEBUG\*(C'\fR (see Autoconf
-\&\f(CW\*(C`\-\-enable\-debug\*(C'\fR option), i.e., not only stub functions remain [see
+removed from the source when not built with the CMake option
+\&\f(CW\*(C`\-DPTH_DEBUG=ON\*(C'\fR, i.e., not only stub functions remain [see
 \&\f(CW\*(C`pth_debug.c\*(C'\fR for details].
 .SH "RESTRICTIONS"
 .IX Header "RESTRICTIONS"
@@ -2427,6 +2262,11 @@ from \fIPaul Vixie\fR's \fBeventlib\fR (which can be found as a part of
 \&\fB\s-1BIND\s0\fR v8).
 .SH "BUG REPORTS AND SUPPORT"
 .IX Header "BUG REPORTS AND SUPPORT"
+The addresses in this section belong to the original \s-1GNU\s0 Pth project and
+are kept for reference. They do not cover the multi-scheduler mode or the
+Windows port of this fork; report problems with those through the place
+you obtained this source from.
+.PP
 If you think you have found a bug in \fBPth\fR, you should send a report as
 complete as possible to \fIbug\-pth@gnu.org\fR. If you can, please try to
 fix the problem and include a patch, made with '\f(CW\*(C`diff \-u3\*(C'\fR', in your
@@ -2496,12 +2336,9 @@ Addison Wesley 1997;
 \&\s-1ISBN 0\-201\-63392\-2\s0
 .SS "Related Manpages"
 .IX Subsection "Related Manpages"
-\&\fBpth\-config\fR\|(1), \fBpthread\fR\|(3).
-.PP
 \&\fBgetcontext\fR\|(2), \fBsetcontext\fR\|(2), \fBmakecontext\fR\|(2), \fBswapcontext\fR\|(2),
-\&\fBsigstack\fR\|(2), \fBsigaltstack\fR\|(2), \fBsigaction\fR\|(2), \fBsigemptyset\fR\|(2), \fBsigaddset\fR\|(2),
-\&\fBsigprocmask\fR\|(2), \fBsigsuspend\fR\|(2), \fBsigsetjmp\fR\|(3), \fBsiglongjmp\fR\|(3), \fBsetjmp\fR\|(3),
-\&\fBlongjmp\fR\|(3), \fBselect\fR\|(2), \fBgettimeofday\fR\|(2).
+\&\fBsigaction\fR\|(2), \fBsigemptyset\fR\|(2), \fBsigaddset\fR\|(2), \fBsigprocmask\fR\|(2),
+\&\fBsigsuspend\fR\|(2), \fBselect\fR\|(2), \fBpoll\fR\|(2), \fBepoll\fR\|(7), \fBkqueue\fR\|(2), \fBgettimeofday\fR\|(2).
 .SH "AUTHOR"
 .IX Header "AUTHOR"
 .Vb 3

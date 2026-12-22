@@ -1,6 +1,6 @@
 # GNU Pth Multi-Scheduler Design
 
-**Goal:** Run N independent Pth schedulers, one per OS thread (pthread), each cooperatively
+**Goal:** Run N independent Pth schedulers, one per OS thread, each cooperatively
 scheduling its own set of lightweight threads, with `pth_mutex_t`, `pth_cond_t`,
 `pth_rwlock_t`, and `pth_barrier_t` working across schedulers.
 
@@ -8,9 +8,24 @@ scheduling its own set of lightweight threads, with `pth_mutex_t`, `pth_cond_t`,
 lightweight thread lives and dies on the scheduler that spawned it); existing
 single-scheduler API remains source-compatible.
 
+> **Reading this document.** Sections 1-9 are the original proposal, kept as
+> written: names, line numbers and some mechanisms differ from what was built
+> (for example `pth_gsched_active` and `sched_home` rather than
+> `pth_gsched_self()` and `sched`, `mx_waitq` rather than `mx_waiters`, and no
+> `PTH_CTRL_GETTHREADS_ALL`). Sections 10 onward record the implementation in
+> the order it happened, so an earlier section can be superseded by a later
+> one; the notes marked "since changed" or "since removed" point forward. Where
+> the two disagree, the later section and the source are right.
+>
+> A native Windows x64 backend was added afterwards and is described in
+> `WINDOWS-DESIGN.md`. Where this document says pthread, self-pipe, signals,
+> `sched_yield` or epoll/kqueue/poll/select it describes the Unix backends; on
+> Windows the schedulers are C11 threads, the doorbell is a loopback socket
+> pair, readiness comes from wepoll, and signals and `fork` are not available.
+
 ---
 
-## 1. How Pth works today (relevant facts)
+## 1. How classic Pth works (relevant facts)
 
 All scheduler state is process-global, defined in `pth_sched.c`:
 
@@ -59,6 +74,12 @@ static globals (`mctx_creating`, `mctx_trampoline`, `mctx_caller`) plus a proces
 
 > **A thread control block, its event ring, and the five run queues are touched only by
 > the thread's home scheduler (the OS thread running it).**
+
+A few TCB fields are the exception in the implementation, each explicitly
+synchronized: `wq_next` (written by a releaser under the primitive's
+spinlock), the join fields (under the per-thread join lock), and
+`wake_tokens`/`wake_next` (an atomic token count; only the waker that takes
+the first token links the TCB onto the target's wakebox). See §17.
 
 Cross-scheduler interaction is limited to exactly two shared-memory channels:
 
@@ -208,6 +229,13 @@ loop:
     goto loop;                               /* barging retry, as today */
 ```
 
+> **Since changed.** Every park now ends in `pth_waitq_settle()`. A waiter that
+> a releaser had already dequeued uses the wakeup, or hands it to the next
+> waiter, instead of returning `EINTR`; it returns `EINTR` only if it was still
+> queued. Wakeups that arrive after the waiter has moved on are counted in
+> `wq_stale`, and `pth_tcb_free` defers the free (`wq_zombie`) until they have
+> drained. The same applies to the condition variable below.
+
 Release (replaces `pth_sync.c:105`):
 
 ```
@@ -265,7 +293,8 @@ pth_mutex_acquire(mutex, FALSE, NULL);
 `pth_sched_wake()`. The `SIGNALED/BROADCAST/HANDLED` flag machinery and the short-circuit
 "signal with no waiter pending" path disappear; POSIX semantics (notify with no waiters
 is a no-op) are preserved by the empty-queue case. The `pth_yield(NULL)` in notify is
-kept only when the woken thread is on the caller's own scheduler.
+kept only when the woken thread is on the caller's own scheduler (since changed: it is
+now off by default, see `PTH_COND_LEGACY_YIELD` in §24).
 
 Note the ordering difference from today: enqueue happens *before* releasing the mutex,
 closing the classic missed-wakeup window without relying on scheduler-loop atomicity
@@ -348,7 +377,8 @@ invariant. The mctx bootstrap constraint (§7.4) applies.
 
 > Note: this section records the **phase-1** restrictions. Several have since
 > been lifted in phase 4 — see §11 (`pth_join`), §14 (message ports), §16
-> (`pth_cancel`/`pth_raise`), and the current status matrix in §15.
+> (`pth_cancel`/`pth_raise`), §18 (`pth_suspend`/`pth_resume`/`pth_yield(to)`),
+> and the current status matrix in §15.
 
 * **`pth_join` / `PTH_EVENT_TID`** on a thread of another scheduler: the TID event polls
   a foreign TCB's `state`. Restricted (returns `EINVAL`) initially; the later fix is a
@@ -358,7 +388,7 @@ invariant. The mctx bootstrap constraint (§7.4) applies.
   threads: same reason (they mutate foreign TCBs/queues). Return `EPERM`/`EINVAL`
   cross-scheduler in phase 1; each is a candidate for a dedicated inbox message kind later.
   **(`pth_cancel`/`pth_raise` RESOLVED in §16; `pth_suspend`/`pth_resume`/`pth_yield(to)`
-  still restricted.)**
+  RESOLVED in §18.)**
 * **Signal events (`PTH_EVENT_SIGS`, `pth_sigwait`)**: Pth's signal machinery
   (per-loop `sigpending()` scans, handler swapping, the `pth_sigraised` protocol) is
   process-global. Scheduler 0 keeps it; auxiliary scheduler OS threads block all signals
@@ -431,7 +461,8 @@ don't understand green-thread stack switching, so annotate or restrict scope).
 
 **Phase 4 — extensions (optional, ordered by value).** Cross-scheduler `pth_join`;
 msgports + `PTH_EVENT_MSG`; cross-scheduler `pth_cancel`/`pth_raise`; ownership-handoff
-mutex fairness mode; `pthread.c` emulation layer mapping to `pth_spawn_on` round-robin.
+mutex fairness mode; `pthread.c` emulation layer mapping to `pth_spawn_on` round-robin
+(since removed, see §13).
 
 ---
 
@@ -505,6 +536,11 @@ be subject to join-any on its home scheduler.
 
 ## 12. Prototype: poll(2) scheduler core (opt-in, `PTH_SCHED_POLL`)
 
+> **Since changed.** This section describes the backend as first introduced.
+> Since §23, `PTH_SCHED_POLL` defaults ON on Unix and epoll (Linux) or kqueue
+> (FreeBSD, macOS) is the platform default; the select(2) path is used only
+> with all three options OFF. None of these backends exists on Windows.
+
 `select(2)`/`fd_set` imposes a hard `FD_SETSIZE` (typically 1024) ceiling on
 descriptor *values*: `FD_SET(fd, …)` with `fd >= FD_SETSIZE` corrupts memory,
 so Pth defensively rejects such fds in `pth_util_fd_valid()`. The per-scheduler
@@ -523,7 +559,8 @@ unchanged `select(2)` path. Three layers change, all behind the flag:
   readiness from `revents`. `POLLNVAL` pinpoints bad descriptors directly,
   replacing select's per-fd error re-probe.
 * **I/O wrappers** (`pth_high.c`). The "fast-poll before parking" step in the
-  six `pth_{read,readv,recv,write,writev,send}_ev` paths uses a one-entry
+  six `pth_{read,readv,recvfrom,write,writev,sendto}_ev` paths (`pth_recv` and
+  `pth_send` go through the last two of each group) uses a one-entry
   `poll()` instead of `FD_SET`+`select`.
 * **Validation** (`pth_util.c`). `pth_util_fd_valid()` drops the
   `fd >= FD_SETSIZE` rejection.
@@ -535,12 +572,11 @@ its readiness `fd_set`s from `revents`, which is safe within that bound. Test
 `FD_SETSIZE` (passes under `PTH_SCHED_POLL`, cleanly skipped otherwise). The
 full suite passes on the poll backend in both single-scheduler and MP builds.
 
-Not yet converted (same pattern, straightforward follow-ups): the `connect`/
-`accept` fast-polls, the reusable pollfd vector is currently reallocated per
+Remaining limits of the poll backend: the pollfd vector is reallocated per
 pass rather than cached on the scheduler struct, and the millisecond timeout
 granularity of `poll()` is coarser than select's microseconds (rounded up, so
-never a busy-spin). A stateful `epoll`/`kqueue` backend behind the same
-dispatcher remains the scalable end goal (§ discussion).
+never a busy-spin). The stateful `epoll`/`kqueue` backend behind the same
+dispatcher, the scalable end goal, was added in §23.
 
 ## 13. Phase 4: multi-scheduler pthread emulation
 
@@ -681,8 +717,9 @@ scheduler owns the target thread or primitive.
   target's home scheduler through the inbox (§16).
 * `pth_suspend`, `pth_resume`, and `pth_yield(target)` — likewise routed to the
   target's home scheduler (§18). These are asynchronous *requests*; they take
-  effect at the target scheduler's next drain point (its next idle/block), so a
-  target that never yields to its own scheduler will not observe them promptly.
+  effect at the target scheduler's next pass (the next time any of its threads
+  yields or blocks), so a target that never yields to its own scheduler will
+  not observe them promptly.
 
 ### Restricted across schedulers (return EPERM/EINVAL for a foreign target)
 * (none remaining — all original thread-control verbs now work across
@@ -751,11 +788,16 @@ shared memory for primitive state:
   out of the `poll(2)`/`select(2)` call it blocks in when idle. On Linux an
   `eventfd` would be a cheaper doorbell (one fd + an 8-byte counter instead of
   a pipe pair).
-* **Mailbox.** A lock-free MPSC stack (Treiber) — the per-scheduler inbox —
-  carrying the payload: `WAKE` (mark an event occurred), `SPAWN` (adopt a
-  remotely created thread), `REAP` (free a joined TCB), `CANCEL`, `RAISE`,
-  `STOP`. Producers CAS-push; the owning scheduler takes the whole list with
-  one atomic exchange and processes it FIFO. The invariant that closes the
+* **Mailbox.** Two lock-free MPSC stacks (Treiber) per scheduler. Wakeups go
+  on the *wakebox*: the woken TCB itself is pushed (link field `wake_next`),
+  guarded by an atomic per-thread `wake_tokens` count, so a wakeup allocates
+  nothing and cannot fail. Everything else is a malloc'd message on the
+  *inbox*: `SPAWN` (adopt a remotely created thread), `REAP` (free a joined
+  TCB), `CANCEL`, `RAISE`, `SUSPEND`, `RESUME`, `FAVOR`, `ABORT`, `STOP`.
+  (Originally a wakeup was an inbox message too, `WAKE`, carrying the event to
+  mark; other sections still describe it that way.) Producers CAS-push; the
+  owning scheduler takes each whole list with one atomic exchange and
+  processes it FIFO. The invariant that closes the
   lost-wakeup window is **push-to-mailbox before ring-the-doorbell**, paired
   with the scheduler clearing its pipe *before* draining — the standard
   self-pipe discipline.
@@ -784,9 +826,9 @@ primitive. The cost is that a wakeup is two syscalls (a `write` and the `poll`
 return), ~1-3 µs round trip, versus ~0.5-1 µs for futex park/unpark (what Go and
 Tokio worker parking use). But a futex cannot also wait on fds, so a futex
 design ends up registering an eventfd in epoll anyway — i.e. it reinvents the
-self-pipe. The cheap incremental wins here are `eventfd` for the doorbell and
-`epoll`/`kqueue` for the wait (the poll-backend prototype, §12, is a step toward
-the latter); neither is a fundamental change.
+self-pipe. The cheap incremental wins here are `eventfd` for the doorbell
+(still not done) and `epoll`/`kqueue` for the wait (done, §23); neither is a
+fundamental change.
 
 ### The scheduling policy: deliberately conservative
 
@@ -799,8 +841,8 @@ This is where the design trails top-tier M:N runtimes, by choice:
   retrofitting M:N onto a mature cooperative library. The cost is load
   balancing: Go, Tokio, Java Loom and Erlang/BEAM all work-steal across
   concurrent (Chase-Lev-style) deques so an idle core pulls work from a busy
-  one. Here, balancing is *static* — the pthread layer round-robins at thread
-  creation (§13) and never rebalances — so uniform workloads spread well but
+  one. Here, balancing is *static* — the application places each thread with
+  `pth_spawn_on` and nothing rebalances — so uniform workloads spread well but
   skewed ones can leave cores idle with no recourse. Work-stealing is where most
   M:N runtime complexity and bugs live, so omitting it is a defensible trade,
   but it is the clearest scalability gap.
@@ -826,8 +868,8 @@ futex-parked, preemptive runtime would pull ahead. Given the goal — retrofitti
 M:N onto Pth while keeping the existing core intact and source-compatible —
 trading peak scalability for simplicity and correctness is a reasonable place to
 land. Natural next steps to close the gap, in increasing order of effort:
-`eventfd` doorbell, an `epoll`/`kqueue` scheduler backend, directed msgport
-wakeups, and ultimately some form of work-stealing / thread migration (by far
+`eventfd` doorbell, an `epoll`/`kqueue` scheduler backend (done, §23), directed
+msgport wakeups (done per scheduler, §14; per waiter still open), and ultimately some form of work-stealing / thread migration (by far
 the largest, as it breaks the single-owner invariant the rest of the design
 leans on).
 
@@ -846,9 +888,10 @@ through the inbox, with three new message kinds `PTH_GMSG_SUSPEND`,
   request and return success. The bodies were extracted into
   `pth_suspend_local()`, `pth_resume_local()` and `pth_favor_local()`, run
   either directly or from the home scheduler's inbox drain. Each re-validates
-  the target with `pth_thread_exists()` before dereferencing it — that helper
-  only compares queue-node addresses, so it is safe even if the TCB was freed
-  between the request being posted and processed.
+  the target by looking it up in the scheduler's own queues before
+  dereferencing it (`pth_thread_exists()`, or the suspend queue alone for a
+  resume) — that only compares queue-node addresses, so it is safe even if the
+  TCB was freed between the request being posted and processed.
 * **`pth_yield(target)` cross-scheduler.** A thread on scheduler A cannot favour
   a thread that runs on scheduler B, so the foreign case posts a `FAVOR` hint to
   B (which bumps the target in its ready/new queue if still schedulable) and
@@ -860,8 +903,8 @@ through the inbox, with three new message kinds `PTH_GMSG_SUSPEND`,
   `pth_resume` the thread returns to the WQ and the event manager promotes it on
   its next pass — identical to the single-scheduler behaviour.
 * **Asynchronous delivery.** These are requests carried out at the target
-  scheduler's next drain point (reached when its ready queue empties — i.e. when
-  it next goes idle or all its threads block). A momentarily-running target is
+  scheduler's next pass (reached the next time any of its threads yields or
+  blocks; the event manager drains requests on every pass). A momentarily-running target is
   back in a queue by then, so the operation still applies; but a target that
   spins without ever yielding to its scheduler will not observe the request
   until it does. This is the same cooperative-latency property all the
@@ -908,7 +951,7 @@ dump against a build with the cleanup-context fix reverted).
 
 A second review round raised two more items:
 
-* **`pth_once`/`pthread_once` were not MP-safe** (racy check-then-set: two
+* **`pth_once` (and the since removed `pthread_once`) were not MP-safe** (racy check-then-set: two
   schedulers could both run the initializer). Now an atomic state machine
   (0 uninit / 1 in-progress / 2 done) via `pth_atomic_cas`; the CAS winner runs
   the initializer once and publishes done, losers `pth_yield` until they observe
@@ -925,7 +968,7 @@ A second review round raised two more items:
 
 ## 21. Second follow-up review fixes
 
-* **`pth_once`/`pthread_once` could hang if the initializer was cancelled.** The
+* **`pth_once` (and the since removed `pthread_once`) could hang if the initializer was cancelled.** The
   atomic once state machine (§20) left the control stuck at IN_PROGRESS if the
   initializing thread was cancelled or exited non-locally between states 1 and
   2, so waiters spun forever. Fixed by pushing a cleanup handler
@@ -966,8 +1009,8 @@ with an application's own Boost.Context.
 
 **Selection (CMake).** A new arch/format probe picks the right vendored asm;
 `bctx` is the *default on macOS* and a fallback elsewhere, selectable anywhere
-with `-DPTH_MCTX_MTH=bctx`, and is now accepted by the `PTH_MP` requirement
-check alongside `mcsc`. The full MP test suite passes with `bctx` as the context
+with `-DPTH_MCTX_MTH=bctx`, and works with `PTH_MP` just as `mcsc` does. (The
+native Windows build added later uses a third method, `fiber`.) The full MP test suite passes with `bctx` as the context
 method on Linux/x86_64; macOS is exercised via CI. (CMake is the sole build
 system; the old autoconf build, which never learned `bctx`, has been removed.)
 
@@ -1043,8 +1086,8 @@ close-while-waiting bug degrades to a bounded delay, not a strand. The steady-
 state cost is one extra idle wakeup per interval per scheduler and an
 `O(registered)` re-assert once per interval (negligible next to the per-event
 work); the fast path on ordinary passes still skips unchanged registrations, so
-scalability is preserved. `test_closewait` exercises this (it strands, i.e.
-times out, with `PTH_SCHED_REVAL_MS=0` and passes with the default). A bad
+scalability is preserved. `test_closewait` exercises this (it sets the
+interval to 200 ms itself; without re-validation the waiter would strand). A bad
 descriptor detected *at registration time* is handled directly: `pth_evp_*`
 flags it `PTH_STATUS_FAILED` (see `test_badfd`), matching select/poll. A fully
 immediate fix would still need Pth to intercept `close(2)` (a `pth_close()`
@@ -1065,7 +1108,7 @@ new `test_epoll_scale` that parks 120 readers across 3 schedulers simultaneously
 wakes each selectively with its own byte, and then repeats after closing and
 reopening every socketpair (reusing the descriptor numbers) to drive the
 self-healing `epoll_ctl` paths. `test_epoll_scale` is backend-agnostic and also
-passes under `poll`/`select`. A `linux / MP + epoll + pthread` CI configuration
+passes under `poll`/`select`. A `linux / MP + epoll` CI configuration
 builds and runs it on every push.
 
 **kqueue(2) backend (`PTH_SCHED_KQUEUE`, \*BSD/macOS).** The design paid off:
@@ -1079,10 +1122,11 @@ the commit diffs and adds/deletes individual filters (batched through the
 `kevent` changelist); `EV_EOF` is mapped to both readable and writable so a
 peer hangup wakes readers and writers alike. Bad-descriptor and stale-filter
 errors are absorbed from the changelist's `EV_ERROR` results the same way epoll
-self-heals. `PTH_SCHED_KQUEUE` is opt-in, \*BSD/macOS-only, implies
+self-heals. `PTH_SCHED_KQUEUE` was opt-in when introduced (now the default
+there, see below), is \*BSD/macOS-only, implies
 `PTH_SCHED_POLL`, and is mutually exclusive with `PTH_SCHED_EPOLL`. It is built
 and the full suite (including `test_epoll_scale`) is run on every push via the
-`macos / MP + kqueue + pthread` and `freebsd / MP + kqueue + pthread` CI
+`macos / MP + kqueue (bctx)` and `freebsd / MP + kqueue` CI
 configurations. (Exception/out-of-band waits require `EVFILT_EXCEPT`, present on
 macOS and FreeBSD 11+; read/write readiness -- the overwhelmingly common case --
 needs only the universal `EVFILT_READ`/`EVFILT_WRITE`.)
@@ -1130,9 +1174,12 @@ All of it lives in `pth_atomic.h`, and every shared primitive is built on it:
   variable, `rw_lock` in an rwlock, the per-port `mp_lock`, the join lock, etc.
   They are a test-and-test-and-set on a plain `volatile int` using
   `__atomic_test_and_set(l, __ATOMIC_ACQUIRE)` to lock and
-  `__atomic_clear(l, __ATOMIC_RELEASE)` to unlock.
+  `__atomic_clear(l, __ATOMIC_RELEASE)` to unlock. (On Windows the lock is
+  a three-state word driven by Interlocked operations that parks with
+  `WaitOnAddress`; see `WINDOWS-DESIGN.md`, Phase 10.)
 * **Atomic integers/pointers** (`pth_atomic_load/store/inc/dec/cas`,
-  `pth_atomic_ptr_cas/xchg`) use `__ATOMIC_SEQ_CST`. These drive the `pth_once`
+  `pth_atomic_ptr_cas/xchg`) use `__ATOMIC_SEQ_CST` (the one exception is
+  `pth_atomic_ptr_load`, which uses `__ATOMIC_ACQUIRE`). These drive the `pth_once`
   state machine and the lock-free MPSC wakeup inbox.
 * When `PTH_MP` is not defined every one of these degrades to the trivial
   non-atomic version, so single-scheduler builds pay nothing and the common code
@@ -1172,7 +1219,7 @@ operations.
 
 ### The context-switch method is orthogonal
 
-The machine-context method (`mcsc`/ucontext, `sjlj`/setjmp, or `bctx`/fcontext)
+The machine-context method (`mcsc`/ucontext, `bctx`/fcontext, or Windows fibers)
 has *nothing* to do with the cross-thread memory model, for two reasons:
 
 1. A context switch only ever swaps stacks **within a single scheduler**, i.e.
@@ -1196,7 +1243,8 @@ was, and remains, entirely in the atomics.
    are mutated only by the home scheduler. This is what keeps the *bulk* of the
    runtime lock-free: most state has exactly one writer. Anything another
    scheduler needs to effect is sent as a message to the owner's inbox rather
-   than written directly.
+   than written directly. The exceptions are the few explicitly synchronized
+   TCB fields listed in §2.1 (wait-queue link, join fields, wake tokens).
 3. **Genuinely shared state is explicitly synchronized.** The synchronization
    primitives' internals, the `pth_once` control, the message-port registry and
    per-port queues, and the wakeup inbox are the only cross-scheduler shared
@@ -1303,8 +1351,8 @@ itself as a scheduling point can retain the historical behavior with:
 cmake -S . -B build -DPTH_COND_LEGACY_YIELD=ON
 ```
 
-The option applies consistently to both `libpth` and the pthread-emulation
-library. It is off by default because avoiding a guaranteed wake/block/wake
+The option applies to `libpth` on every platform, including the Windows
+build. It is off by default because avoiding a guaranteed wake/block/wake
 cycle is the better policy for normal notify-while-locked usage. Benchmark
 results must state this option, and `test_syncbench` should be understood as a
 synchronization-handoff benchmark rather than a standalone mutex-cost test.
@@ -1331,7 +1379,7 @@ model*.
   under Node.js, so its model is JavaScript's callbacks/promises.
 
 Pth's reason to exist, then and now, is to let you keep straight-line,
-pthreads-style code (it even ships a `pthread` emulation) while getting
+pthreads-style code (it used to ship a `pthread` emulation, since removed) while getting
 cooperative scheduling. libev/libuv trade that ergonomics away for the raw
 efficiency and control of an explicit event loop.
 
@@ -1366,8 +1414,8 @@ smaller Go".
 Here the designs have converged, which is exactly what §23 was about:
 
 * **Pth (this work):** persistent-registration epoll/kqueue, one instance per
-  scheduler, with a poll/select fallback. This is new; classic Pth was
-  select-only.
+  scheduler, with a poll/select fallback, and wepoll on Windows. This is new;
+  classic Pth was select-only.
 * **libev / libuv:** long-standing multi-backend abstraction over
   epoll/kqueue/event ports/IOCP, with poll/select fallbacks -- essentially the
   mature version of what Pth now has for one part of its loop.
@@ -1397,15 +1445,17 @@ length); it is simply less integrated than a language runtime's.
 ### Where Pth wins, and where it doesn't
 
 Pth's niche is real but narrow: a **tiny, portable, LGPL** library that offers
-**stackful, blocking-style cooperative threads with a POSIX `pthread` face**, now
+**stackful, blocking-style cooperative threads** (originally also with a POSIX
+`pthread` face, since removed), now
 extended to real multicore -- with essentially no dependencies and a small enough
-codebase to audit in an afternoon. If you want pthreads semantics without kernel
-threads, deterministic cooperative scheduling, or a drop-in on an exotic
-platform, it fits.
+codebase to audit in an afternoon. If you want blocking-style threads without kernel
+threads or deterministic cooperative scheduling, it fits. (It is no longer a
+drop-in for exotic platforms: the build supports Linux, FreeBSD, macOS and
+Windows on x86_64 and arm64 only.)
 
 It does **not** compete with Go's runtime (preemption, work-stealing, integrated
 netpoller, syscall hand-off, a whole language and GC) or with libuv's breadth
-(thread-pool offload, IOCP/Windows, the enormous Node.js ecosystem). Nor does it
+(thread-pool offload, IOCP, the enormous Node.js ecosystem). Nor does it
 try to. The multi-scheduler work brings Pth from "cooperative threads on one CPU,
 select-based" up to "cooperative threads across CPUs, epoll/kqueue-based" -- a
 meaningful modernization that closes the *biggest* historical gaps (single-CPU,
@@ -1428,8 +1478,7 @@ early pthreads) they were expensive and semantically rough. Userspace cooperativ
 threads were a pragmatic answer. Today NPTL and modern kernels make 1:1 threads
 cheap and ubiquitous, so "threads where the OS has none" is rarely the motivation
 anymore. Pth's remaining value is narrower and more specific: deterministic
-cooperative scheduling, a tiny auditable footprint, a `pthread` face without
-kernel threads, and now -- via this work -- optional multicore. Worth stating
+cooperative scheduling, a tiny auditable footprint, and now -- via this work -- optional multicore. Worth stating
 plainly, because it should frame how much effort any further modernization
 deserves.
 
@@ -1455,49 +1504,44 @@ deserves.
   `pth.spec`, etc.) never learned `bctx` or the epoll/kqueue backends and has
   been removed outright; CMake (see INSTALL) is now the only build system. The
   `shtool`/`scpp` step that synthesizes `pth_p.h` from `intern`-tagged sources
-  is retained -- CMake still shells out to it -- it was never autoconf-specific.
+  is retained -- CMake still shells out to it on Unix, and runs the Python port
+  `cmake/scpp.py` on Windows -- it was never autoconf-specific.
+* **The machine-context dispatch zoo.** The `PTH_MCTX_DSP` matrix (`sjljlx`,
+  `sjljisc`, `sjljw32`, `ssjlj`/`usjlj`) and the `PTH_MCTX_STK` variants (`sas`,
+  `ss`), which built stacks by bouncing through a signal handler, were removed.
+  Only `mcsc`, `bctx` and the Windows `fiber` method remain, and the build
+  refuses any platform other than Linux, FreeBSD, macOS and Windows on x86_64
+  or arm64 (Windows: x64 only).
+* **The soft/hard syscall mapping and the pthreads emulation.** `pth_syscall.c`
+  interposed on libc calls (`#define read __pth_sys_read` etc.) and had a
+  "hard" mode issuing raw `syscall()` numbers; both were fragile against
+  modern libc and were removed in favour of the explicit `pth_*` wrapper set.
 
 ### Still legacy, not yet touched
 
-* **The machine-context dispatch zoo.** Beyond `mcsc`/`sjlj`/`bctx` there is a
-  whole `PTH_MCTX_DSP` matrix -- `sjljlx` (Linux-specific setjmp tricks),
-  `sjljisc` (InteractiveUNIX/ISC), `sjljw32` (Win32 setjmp), `ssjlj`/`usjlj`
-  (sigstack vs plain setjmp) -- plus `PTH_MCTX_STK` variants `sas`
-  (`sigaltstack`), `ss` (BSD `sigstack`). These exist to build stacks by bouncing
-  through a signal handler on platforms with no better primitive. On any current
-  target, `fcontext` (or `ucontext`) covers it; the setjmp-via-signal stack
-  bootstrap is dead weight for platforms that no longer ship.
-* **Sentinel stack guard instead of a guard page.** `pth_tcb_alloc` `malloc`s the
+* **Sentinel stack guard instead of a guard page (Unix).** `pth_tcb_alloc` `malloc`s the
   stack and writes a `0xDEAD` sentinel word (`stackguard`) at the end, checked
   periodically to *detect* overflow after it has already happened. The modern
   approach is an `mmap` region with a `PROT_NONE` guard page so an overflow
   *faults* immediately (and never corrupts the heap). Especially relevant now
   that stacks are shared-process resources under MP.
-* **The soft/hard syscall mapping (since removed, along with the pthreads
-  emulation).** `pth_syscall.c` `#define read
-  __pth_sys_read` etc., interposing on libc syscalls, plus a "hard" mode that
-  issues raw `syscall()` numbers. This machinery -- and the global symbol
-  interposition it implies -- is fragile against modern libc (cancellation
-  points, `open` vs `openat`, `syscall()` ABIs) and is largely a workaround for
-  1999-era libc integration that a small explicit `pth_*` wrapper set would do
-  more cleanly.
 * **Quaint scheduling heuristics.** The scheduler keeps a floating-point load
   average (`loadval`) and a `favournew` bias to decide ordering -- 1999-flavored
   heuristics with little grounding. A modern design would use a simpler,
   well-understood policy (and, for multicore, the work-stealing / preemption
   machinery Pth still lacks, §25).
-* **Dead-platform and niche support.** References to ISC, SCO, Win32 setjmp, and
-  optional GNU `sfio` integration target ecosystems that are effectively gone.
-  They are harmless but add configuration surface and testing burden for zero
-  real coverage.
+* **Niche support.** The optional `sfio` integration targets an ecosystem
+  that is effectively gone; it is compiled out (`PTH_EXT_SFIO` is fixed at 0)
+  but its source remains. (The ISC, SCO and Win32-setjmp references went with
+  the dispatch zoo.)
 
 ### Net
 
 The high-value anachronisms -- single-CPU, `select`/`FD_SETSIZE`, `ucontext`,
 non-atomic `errno`, the autoconf build -- are exactly the ones this project
 addressed, because they blocked correctness, the multicore goal, or had a
-maintained modern replacement. The remainder (the mctx/stack dispatch zoo,
-sentinel guard, syscall interposition, dead-platform support) are lower-stakes
+maintained modern replacement. The remainder (the sentinel guard, the
+scheduling heuristics, the sfio leftovers) are lower-stakes
 cleanups: each would shrink and modernize the codebase, none is required for
 correctness, and they are best done opportunistically rather than as a single
 sweep.
@@ -1513,15 +1557,18 @@ and how the spin-wait avoids the usual contention pitfalls.
 
 Two independent reasons, one hard and one prudential:
 
-1. **Symbol shadowing (hard, in the emulation build).** The optional pthreads
-   emulation (`pthread.c`) *owns* the `pthread_mutex_lock`/`_init`/... symbols.
+1. **Symbol shadowing (hard, in the emulation build; historical).** This
+   applied while the pthreads emulation existed; it has been removed (§13), so
+   only reason 2 remains. The optional pthreads
+   emulation (`pthread.c`) *owned* the `pthread_mutex_lock`/`_init`/... symbols.
    If the core called `pthread_mutex_lock`, it would bind to Pth's own
    *cooperative* implementation, not an OS mutex -- circular and wrong for
    cross-OS-thread mutual exclusion. Reaching the real ones would require
    `dlsym(RTLD_NEXT, ...)` plus runtime init (no `PTHREAD_MUTEX_INITIALIZER`,
    since that macro is shadowed too) and a function-pointer call on every
-   lock/unlock. This is exactly why the OS-thread lifecycle calls
-   (`pthread_create`/`join`/`sigmask`) already go through `dlsym(RTLD_NEXT)`.
+   lock/unlock. (The OS-thread lifecycle calls `pthread_create`/`join`/`sigmask`
+   went through `dlsym(RTLD_NEXT)` for this reason at the time; they are now
+   called directly.)
 2. **Blocking an OS thread is a foot-gun in a cooperative runtime (prudential).**
    A scheduler is one OS thread multiplexing many green threads. Holding a
    *blocking* OS mutex across a green-thread switch or a scheduler park would
@@ -1534,7 +1581,7 @@ Note the distinction: the *user-facing* `pth_mutex` genuinely cannot be a pthrea
 mutex -- it must suspend the *green thread* and let the scheduler run others, not
 block the OS thread. That is a hard semantic requirement. The spinlock-vs-mutex
 choice only exists for the tiny *internal* locks, where -- given the "released
-before any park" discipline the code already follows -- a real (dlsym'd) OS mutex
+before any park" discipline the code already follows -- a real OS mutex
 would be *correct*, just the wrong tool.
 
 ### Why spinlocks are the right tool here
@@ -1557,10 +1604,11 @@ A pure, no-back-off spinlock scales badly under two conditions: a genuinely *hot
 cross-scheduler lock (many schedulers hammering one mutex -> cache-line ping-pong,
 wasted cycles, no fairness), and **lock-holder preemption** (the OS preempts a
 scheduler mid-critical-section -- likely on a loaded box or with
-`PTH_SCHEDULERS > nproc` -- so every other core spins uselessly until it is
+more schedulers than processors -- so every other core spins uselessly until it is
 rescheduled).
 
-`pth_spin_lock` therefore backs off in two portable stages:
+`pth_spin_lock` therefore backs off in two portable stages (on the Unix
+backends; the Windows lock spins the same way and then parks, see below):
 
 1. **CPU pause hint** (`pause` on x86, `yield` on arm64; no-op elsewhere) for the
    first `PTH_SPIN_SPINS` iterations -- cuts coherency traffic, frees SMT
@@ -1595,7 +1643,10 @@ contention, but there is **no portable primitive**: it is `futex(2)` on Linux,
 `__ulock_wait`/`__ulock_wake` or `os_sync_wait_on_address` (public only since
 macOS 14.4). That is three per-OS backends with the macOS one on shaky ground --
 precisely the machinery C++20's `std::atomic::wait/notify` hides, which we would
-have to hand-roll in C. It is deferred: if the contention benchmark ever shows the
+have to hand-roll in C. On Windows there *is* one documented primitive,
+`WaitOnAddress`/`WakeByAddressSingle`, and the Windows build uses it behind
+the same spinlock API (`WINDOWS-DESIGN.md`, Phase 10). For the Unix backends it
+is deferred: if the contention benchmark ever shows the
 `sched_yield` hybrid is insufficient for a real workload, a `pth_park_on_address`
 / `pth_wake_address` abstraction can be slotted *behind the same spinlock API*
 without touching any call site. Until measured need, the portable adaptive

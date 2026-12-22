@@ -864,8 +864,8 @@ intern void *pth_scheduler(void *dummy)
 #include <poll.h>
 
 /*
- * poll(2)-based fd readiness for the scheduler core (prototype, opt-in via
- * -DPTH_SCHED_POLL). Unlike select(2)/fd_set it imposes no FD_SETSIZE ceiling
+ * poll(2)-based fd readiness for the scheduler core (-DPTH_SCHED_POLL, the
+ * default on Unix). Unlike select(2)/fd_set it imposes no FD_SETSIZE ceiling
  * on the descriptor VALUES a thread may wait on. The pollfd vector is grown
  * on demand and reused across passes; entries for the same fd are merged.
  */
@@ -1338,8 +1338,8 @@ intern void pth_sched_eventmanager_poll(pth_time_t *now, int dopoll)
 
 #if defined(PTH_SCHED_EPOLL) || defined(PTH_SCHED_KQUEUE)
 /*
- * Persistent-registration fd readiness for the scheduler core (opt-in via
- * -DPTH_SCHED_EPOLL on Linux or -DPTH_SCHED_KQUEUE on *BSD/macOS; either flag
+ * Persistent-registration fd readiness for the scheduler core (the platform
+ * default: -DPTH_SCHED_EPOLL on Linux or -DPTH_SCHED_KQUEUE on *BSD/macOS; either flag
  * also switches on the poll(2) fast paths). Where select(2)/poll(2) rebuild and
  * rescan the whole descriptor set on every scheduler pass, epoll/kqueue keep a
  * *persistent* interest set in the kernel: a scheduler with N idle waiters no

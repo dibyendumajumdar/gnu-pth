@@ -1,5 +1,9 @@
 # Review: M:N Threading Support
 
+> A history of review rounds, correct as of each round. Later removals are
+> not reflected: the pthread emulation (`pthread.c`, `PTH_BUILD_PTHREAD`) and
+> the syscall mappings (`pth_syscall.c`, `PTH_SYSCALL_*`) no longer exist.
+
 ## Findings
 
 ### High: Async cancellation can leave stale wait-queue entries or crash
