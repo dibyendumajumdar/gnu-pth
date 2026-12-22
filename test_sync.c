@@ -126,6 +126,24 @@ static void *holder(void *arg)
     return NULL;
 }
 
+/* A pending request must leave both the current and subsequent waits alone. */
+static void *disabled_waiter(void *arg)
+{
+    int i;
+    pth_cancel_state(PTH_CANCEL_DISABLE | PTH_CANCEL_DEFERRED, NULL);
+    for (i = 0; i < 2; ++i) {
+        pth_event_t timer = pth_event(PTH_EVENT_TIME, pth_timeout(0, 20000));
+        int elapsed = timer && pth_wait(timer) == 1 &&
+                      pth_event_status(timer) == PTH_STATUS_OCCURRED;
+        pth_event_free(timer, PTH_FREE_THIS);
+        if (!elapsed)
+            return NULL;
+    }
+    pth_cancel_state(PTH_CANCEL_DEFAULT, NULL);
+    pth_cancel_point();
+    return NULL;
+}
+
 int main(int argc, char *argv[])
 {
     pth_t tid[NTHREADS];
@@ -194,6 +212,15 @@ int main(int argc, char *argv[])
     printf("blockacq: rc=%d %s\n", rc, rc ? "OK" : "FAIL");
     if (!rc) fails++;
     pth_join(hold, NULL);
+
+    {
+        void *result = NULL;
+        pth_t waiter = pth_spawn(attr, disabled_waiter, NULL);
+        rc = waiter && pth_yield(waiter) && pth_cancel(waiter) &&
+             pth_join(waiter, &result) && result == PTH_CANCELED;
+        printf("disabled cancellation: %s\n", rc ? "OK" : "FAIL");
+        if (!rc) fails++;
+    }
 
     pth_attr_destroy(attr);
     pth_kill();

@@ -205,7 +205,7 @@ void pth_sched_eventmanager(pth_time_t *snapshot, int poll)
             poll = TRUE;
         for (t = pth_pqueue_head(&pth_WQ); t; t = next) {
             pth_event_t ev = t->events;
-            int ready = t->cancelreq;
+            int ready = pth_cancel_actionable(t);
             next = pth_pqueue_walk(&pth_WQ, t, PTH_WALK_NEXT);
             if (ev) {
                 do {

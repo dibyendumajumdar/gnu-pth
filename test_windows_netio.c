@@ -322,12 +322,48 @@ static void test_scale(void)
     CHECK(!pth_socket_close(sender));
 }
 
+static pth_mutex_t held = PTH_MUTEX_INIT;
+static pth_rwlock_t exclusive = PTH_RWLOCK_INIT;
+
+static void *failed_waits(void *arg)
+{
+    pth_mutex_t mutex = PTH_MUTEX_INIT;
+    pth_cond_t cond = PTH_COND_INIT;
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    pth_event_t ev = pth_socket_event(s, PTH_UNTIL_FD_READABLE);
+    CHECK(s != INVALID_SOCKET && ev && !closesocket(s));
+
+    CHECK(pth_mutex_acquire(&mutex, FALSE, NULL));
+    CHECK(!pth_cond_await(&cond, &mutex, ev) && errno == EBADF);
+    CHECK(pth_mutex_release(&mutex) && cond.cn_waiters == 0);
+    CHECK(pth_event_status(ev) == PTH_STATUS_FAILED);
+    CHECK(pth_event_walk(ev, PTH_WALK_NEXT) == ev);
+
+    CHECK(!pth_mutex_acquire(&held, FALSE, ev) && errno == EBADF);
+    CHECK(pth_event_walk(ev, PTH_WALK_NEXT) == ev);
+    CHECK(!pth_rwlock_acquire(&exclusive, PTH_RWLOCK_RD, FALSE, ev) && errno == EBADF);
+    CHECK(!pth_rwlock_acquire(&exclusive, PTH_RWLOCK_RW, FALSE, ev) && errno == EBADF);
+    CHECK(exclusive.rw_wrwait == 0 && pth_event_walk(ev, PTH_WALK_NEXT) == ev);
+    CHECK(pth_event_free(ev, PTH_FREE_THIS));
+    return NULL;
+}
+
+static void test_registration_failure(void)
+{
+    CHECK(pth_mutex_acquire(&held, FALSE, NULL));
+    CHECK(pth_rwlock_acquire(&exclusive, PTH_RWLOCK_RW, FALSE, NULL));
+    pth_t t = pth_spawn(NULL, failed_waits, NULL);
+    CHECK(t && pth_join(t, NULL));
+    CHECK(pth_rwlock_release(&exclusive) && pth_mutex_release(&held));
+}
+
 int main(void)
 {
     CHECK(pth_init());
 #ifdef PTH_MP
     CHECK(pth_mp_init(3));
 #endif
+    test_registration_failure();
     test_tcp();
     test_udp();
     test_reuse();

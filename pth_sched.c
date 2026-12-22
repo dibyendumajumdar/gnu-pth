@@ -940,7 +940,7 @@ intern void pth_sched_eventmanager_poll(pth_time_t *now, int dopoll)
                 sigdelset(&g->sigblock, sig);
 
         /* cancellation support */
-        if (t->cancelreq == TRUE)
+        if (pth_cancel_actionable(t))
             any_occurred = TRUE;
 
         /* ... and all their events... */
@@ -1269,7 +1269,7 @@ intern void pth_sched_eventmanager_poll(pth_time_t *now, int dopoll)
         }
 
         /* cancellation support */
-        if (t->cancelreq == TRUE) {
+        if (pth_cancel_actionable(t)) {
             pth_debug2("pth_sched_eventmanager: cancellation request pending for thread \"%s\"", t->name);
             any_occurred = TRUE;
         }
@@ -1823,7 +1823,7 @@ intern void pth_sched_eventmanager_evport(pth_time_t *now, int dopoll)
                 sigdelset(&g->sigblock, sig);
 
         /* cancellation support */
-        if (t->cancelreq == TRUE)
+        if (pth_cancel_actionable(t))
             any_occurred = TRUE;
 
         /* ... and all their events... */
@@ -2155,7 +2155,7 @@ intern void pth_sched_eventmanager_evport(pth_time_t *now, int dopoll)
         }
 
         /* cancellation support */
-        if (t->cancelreq == TRUE) {
+        if (pth_cancel_actionable(t)) {
             pth_debug2("pth_sched_eventmanager: cancellation request pending for thread \"%s\"", t->name);
             any_occurred = TRUE;
         }
@@ -2275,7 +2275,7 @@ intern void pth_sched_eventmanager_select(pth_time_t *now, int dopoll)
                 sigdelset(&g->sigblock, sig);
 
         /* cancellation support */
-        if (t->cancelreq == TRUE)
+        if (pth_cancel_actionable(t))
             any_occurred = TRUE;
 
         /* ... and all their events... */
@@ -2627,7 +2627,7 @@ intern void pth_sched_eventmanager_select(pth_time_t *now, int dopoll)
         }
 
         /* cancellation support */
-        if (t->cancelreq == TRUE) {
+        if (pth_cancel_actionable(t)) {
             pth_debug2("pth_sched_eventmanager: cancellation request pending for thread \"%s\"", t->name);
             any_occurred = TRUE;
         }

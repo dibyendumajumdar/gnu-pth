@@ -91,6 +91,18 @@ intern int pth_waitq_remove(pth_waitq_t *q, pth_t t)
     return FALSE;
 }
 
+/* Save registration errors before unqueueing or reacquiring a lock.
+   Only pop a cleanup handler if we successfully pushed it. */
+static int sync_wait_error(pth_event_t ev, void (*cleanup)(void *), void *arg)
+{
+    int error;
+    if (!pth_cleanup_push(cleanup, arg))
+        return errno;
+    error = pth_wait(ev) < 0 ? errno : 0;
+    pth_cleanup_pop(FALSE);
+    return error;
+}
+
 /*
 **  Mutual Exclusion Locks
 */
@@ -166,6 +178,7 @@ int pth_mutex_acquire(pth_mutex_t *mutex, int tryonly, pth_event_t ev_extra)
 {
     static pth_key_t ev_key = PTH_KEY_INIT;
     pth_event_t ev;
+    int wait_error;
 
     pth_debug2("pth_mutex_acquire: called from thread \"%s\"", pth_current->name);
 
@@ -216,9 +229,14 @@ int pth_mutex_acquire(pth_mutex_t *mutex, int tryonly, pth_event_t ev_extra)
         pth_waitq_append(&mutex->mx_waitq, pth_current);
         pth_spin_unlock(&mutex->mx_lock);
 
-        pth_cleanup_push(pth_mutex_wait_cleanup, mutex);
-        pth_wait(ev);
-        pth_cleanup_pop(FALSE);
+        wait_error = sync_wait_error(ev, pth_mutex_wait_cleanup, mutex);
+        if (wait_error) {
+            /* Undo even a concurrent fair handoff. */
+            pth_mutex_wait_cleanup(mutex);
+            if (ev_extra != NULL)
+                pth_event_isolate(ev);
+            return pth_error(FALSE, wait_error);
+        }
 
         pth_spin_lock(&mutex->mx_lock);
         /* fair mode: the releaser may have handed ownership directly to us
@@ -370,6 +388,7 @@ int pth_rwlock_acquire(pth_rwlock_t *rwlock, int op, int tryonly, pth_event_t ev
     static pth_key_t ev_key_rd = PTH_KEY_INIT;
     static pth_key_t ev_key_rw = PTH_KEY_INIT;
     pth_event_t ev;
+    int wait_error;
 
     /* consistency checks */
     if (rwlock == NULL)
@@ -423,9 +442,7 @@ int pth_rwlock_acquire(pth_rwlock_t *rwlock, int op, int tryonly, pth_event_t ev
         }
         pth_spin_unlock(&rwlock->rw_lock);
 
-        pth_cleanup_push(pth_rwlock_wait_cleanup, rwlock);
-        pth_wait(ev);
-        pth_cleanup_pop(FALSE);
+        wait_error = sync_wait_error(ev, pth_rwlock_wait_cleanup, rwlock);
 
         pth_spin_lock(&rwlock->rw_lock);
         /* no-ops if a releaser already dequeued us */
@@ -435,12 +452,11 @@ int pth_rwlock_acquire(pth_rwlock_t *rwlock, int op, int tryonly, pth_event_t ev
         }
         else
             pth_waitq_remove(&rwlock->rw_waitq_rd, pth_current);
-        if (ev_extra != NULL) {
+        if (ev_extra != NULL)
             pth_event_isolate(ev);
-            if (pth_event_status(ev) == PTH_STATUS_PENDING) {
-                pth_spin_unlock(&rwlock->rw_lock);
-                return pth_error(FALSE, EINTR);
-            }
+        if (wait_error || (ev_extra && pth_event_status(ev) == PTH_STATUS_PENDING)) {
+            pth_spin_unlock(&rwlock->rw_lock);
+            return pth_error(FALSE, wait_error ? wait_error : EINTR);
         }
         /* loop and re-check (someone may have barged in) */
     }
@@ -542,6 +558,7 @@ int pth_cond_await(pth_cond_t *cond, pth_mutex_t *mutex, pth_event_t ev_extra)
     static pth_key_t ev_key = PTH_KEY_INIT;
     void *cleanvec[2];
     pth_event_t ev;
+    int wait_error;
 
     /* consistency checks */
     if (cond == NULL || mutex == NULL)
@@ -568,9 +585,7 @@ int pth_cond_await(pth_cond_t *cond, pth_mutex_t *mutex, pth_event_t ev_extra)
     /* wait until the condition is signaled */
     cleanvec[0] = mutex;
     cleanvec[1] = cond;
-    pth_cleanup_push(pth_cond_cleanup_handler, cleanvec);
-    pth_wait(ev);
-    pth_cleanup_pop(FALSE);
+    wait_error = sync_wait_error(ev, pth_cond_cleanup_handler, cleanvec);
     if (ev_extra != NULL)
         pth_event_isolate(ev);
 
@@ -581,8 +596,10 @@ int pth_cond_await(pth_cond_t *cond, pth_mutex_t *mutex, pth_event_t ev_extra)
         cond->cn_waiters--;
     pth_spin_unlock(&cond->cn_lock);
 
-    /* reacquire mutex */
+    /* Restore ownership before reporting a failed event registration. */
     pth_mutex_acquire(mutex, FALSE, NULL);
+    if (wait_error)
+        return pth_error(FALSE, wait_error);
 
     return TRUE;
 }

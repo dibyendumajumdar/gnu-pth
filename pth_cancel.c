@@ -40,8 +40,7 @@ void pth_cancel_state(int newstate, int *oldstate)
 /* enter a cancellation point */
 void pth_cancel_point(void)
 {
-    if (   pth_current->cancelreq == TRUE
-        && pth_current->cancelstate & PTH_CANCEL_ENABLE) {
+    if (pth_cancel_actionable(pth_current)) {
         /* avoid looping if cleanup handlers contain cancellation points */
         pth_current->cancelreq = FALSE;
         pth_debug2("pth_cancel_point: terminating cancelled thread \"%s\"", pth_current->name);

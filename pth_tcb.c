@@ -102,6 +102,9 @@ struct pth_st {
 #endif
 };
 
+/* A disabled request stays pending without interrupting a wait. */
+#define pth_cancel_actionable(t) ((t)->cancelreq && ((t)->cancelstate & PTH_CANCEL_ENABLE))
+
 #endif /* cpp */
 
 intern const char *pth_state_names[] = {

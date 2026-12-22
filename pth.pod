@@ -1225,8 +1225,10 @@ state is a combination of C<PTH_CANCEL_ENABLE> or C<PTH_CANCEL_DISABLE> and
 C<PTH_CANCEL_DEFERRED> or C<PTH_CANCEL_ASYNCHRONOUS>.
 C<PTH_CANCEL_ENABLE|PTH_CANCEL_DEFERRED> (or C<PTH_CANCEL_DEFAULT>) is the
 default state where cancellation is possible but only at cancellation points.
-Use C<PTH_CANCEL_DISABLE> to complete disable cancellation for a thread and
-C<PTH_CANCEL_ASYNCHRONOUS> for allowing asynchronous cancellations, i.e.,
+With C<PTH_CANCEL_DISABLE>, a cancellation request stays pending without
+interrupting waits. After restoring C<PTH_CANCEL_DEFAULT>, the next
+cancellation point acts on the request.
+Use C<PTH_CANCEL_ASYNCHRONOUS> for allowing asynchronous cancellations, i.e.,
 cancellations which can happen at any time.
 
 =item void B<pth_cancel_point>(void);
@@ -1617,6 +1619,9 @@ released the same number of times until the mutex is again lockable by others.
 When I<try> is C<TRUE> this function never suspends execution. Instead it
 returns C<FALSE> with C<errno> set to C<EBUSY>.
 
+If registration of an extra event fails, the call returns C<FALSE> with
+the registration error in C<errno>. The same applies to pth_rwlock_acquire(3).
+
 =item int B<pth_mutex_release>(pth_mutex_t *I<mutex>);
 
 This decrements the recursion locking count on I<mutex> and when it is zero it
@@ -1656,7 +1661,8 @@ function is called. The execution of the current thread is then suspended
 either until the events in I<ev> occurred (when I<ev> is not C<NULL>) or
 I<cond> was notified by another thread via pth_cond_notify(3).  While the
 thread is waiting, I<mutex> is released. Before it returns I<mutex> is
-reacquired.
+reacquired. This also applies when registration of an extra event fails.
+In that case the call returns C<FALSE> with the registration error in C<errno>.
 
 =item int B<pth_cond_notify>(pth_cond_t *I<cond>, int I<broadcast>);
 
