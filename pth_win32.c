@@ -1,6 +1,21 @@
 /* Native Windows contexts and scheduler waits. */
 #include "pth_p.h"
 
+#ifdef PTH_WIN_TEST
+static volatile LONG fault;
+
+void pth_test_arm(int point, int scheduler)
+{
+    InterlockedExchange(&fault, point * 256 + scheduler);
+}
+
+int pth_test_fail(int point, int scheduler)
+{
+    LONG expected = point * 256 + scheduler;
+    return InterlockedCompareExchange(&fault, 0, expected) == expected;
+}
+#endif
+
 #if cpp
 typedef struct {
     void *fiber;
@@ -37,6 +52,10 @@ intern int pth_fiber_create(pth_mctx_t *ctx, void (*entry)(void), unsigned int r
         ctx->fiber = GetCurrentFiber();
         return TRUE;
     }
+#ifdef PTH_WIN_TEST
+    if (pth_test_fail(FAIL_FIBER, pth_sched_id()))
+        return FALSE;
+#endif
     ctx->entry = entry;
     ctx->fiber = CreateFiberEx(16384, reserve, FIBER_FLAG_FLOAT_SWITCH,
                                fiber_entry, ctx);

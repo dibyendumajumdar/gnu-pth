@@ -9,8 +9,8 @@
   INSTALL
   =======
 
-  Requirements
-  ------------
+  Unix requirements
+  -----------------
 
   o  CMake >= 3.19
   o  A C compiler (GCC or Clang)
@@ -113,3 +113,25 @@
   Or link directly: `-lpth`, plus `-pthread` if built with PTH_MP=ON.
   Projects that consume Pth via CMake's `find_package`/`add_subdirectory`
   can link against the `pth` target directly.
+
+  Native Windows x64
+  ------------------
+
+  Use Visual Studio 2026 with C++ desktop tools and a Windows SDK,
+  CMake 4.2+ and Python 3.8+. From PowerShell run
+
+    cmake -S . -B build-win -G "Visual Studio 18 2026" -A x64 -DPTH_MP=ON
+    cmake --build build-win --config Release
+    ctest --test-dir build-win -C Release --output-on-failure
+    cmake --install build-win --config Release --prefix "$PWD/stage"
+    cpack --config build-win/CPackConfig.cmake -C Release -B packages
+
+  Test the installation with the standalone example.
+
+    cmake -S windows-consumer -B client -A x64 "-Dpth_DIR=$PWD/stage/lib/cmake/pth"
+    cmake --build client --config Release
+    ctest --test-dir client -C Release --output-on-failure
+
+  Applications use find_package(pth CONFIG REQUIRED) and link pth::pth.
+  See WINDOWS-DESIGN.md for configuration and runtime requirements.
+

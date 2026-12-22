@@ -24,7 +24,7 @@ struct pth_win_poll {
     uint32_t count, capacity, active;
     uint64_t next_identity;
     unsigned long fallback_waits;
-#ifdef PTH_WEPOLL_TEST
+#ifdef PTH_WIN_TEST
     HANDLE entered, release;
 #endif
 };
@@ -348,9 +348,17 @@ intern int pth_wepoll_init(pth_gsched_t *g)
     p->port = epoll_create1(0);
     if (!p->port)
         goto failed;
+#ifdef PTH_WIN_TEST
+    if (pth_test_fail(FAIL_POLLER, g->id))
+        goto failed;
+#endif
 #ifdef PTH_MP
     if (!register_wake(p))
         goto failed;
+#ifdef PTH_WIN_TEST
+    if (pth_test_fail(FAIL_WAKE, g->id))
+        goto failed;
+#endif
 #endif
     return TRUE;
 
@@ -442,7 +450,7 @@ intern void pth_wepoll_wait(pth_gsched_t *g, int timeout)
         return;
     }
 #endif
-#ifdef PTH_WEPOLL_TEST
+#ifdef PTH_WIN_TEST
     if (timeout && p->entered) {
         SetEvent(p->entered);
         if (WaitForSingleObject(p->release, 5000) != WAIT_OBJECT_0)
@@ -463,7 +471,7 @@ intern void pth_wepoll_wait(pth_gsched_t *g, int timeout)
     }
 }
 
-#ifdef PTH_WEPOLL_TEST
+#ifdef PTH_WIN_TEST
 #ifdef PTH_MP
 /* Pause only the next blocking wait, after checking the inbox. */
 unsigned long pth_test_wait_gate(HANDLE entered, HANDLE release)

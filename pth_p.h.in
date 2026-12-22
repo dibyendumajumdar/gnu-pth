@@ -70,6 +70,9 @@
 
 /* atomic operations, spinlocks and TLS (MP support; no-ops when !PTH_MP) */
 #include "pth_atomic.h"
+#ifdef PTH_WIN_TEST
+#include "test_windows_fault.h"
+#endif
 
 /* optional system headers */
 #ifdef HAVE_SYS_RESOURCE_H

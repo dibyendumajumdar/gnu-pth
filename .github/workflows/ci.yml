@@ -1,6 +1,6 @@
 name: CI
 
-# Build and test GNU Pth (multi-scheduler fork) on Linux, FreeBSD and macOS
+# Build and test GNU Pth (multi-scheduler fork) on Windows, Linux, FreeBSD and macOS
 # using the CMake build, on every push and pull request.
 
 on:
@@ -15,6 +15,51 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mp: ["ON", "OFF"]
+        config: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -A x64 -DPTH_MP=${{ matrix.mp }} -DPTH_BUILD_BENCHMARKS=ON
+      - run: cmake --build build --config ${{ matrix.config }} --parallel 4
+      - run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure --timeout 90
+      - run: ctest --test-dir build -C ${{ matrix.config }} --repeat until-fail:3 -R "^test_windows_(wepoll|netio|lifecycle|mp)$" --output-on-failure --timeout 90
+      - run: cpack --config build/CPackConfig.cmake -C ${{ matrix.config }} -B packages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win64-${{ matrix.config }}-mp-${{ matrix.mp }}
+          path: packages/*.zip
+          if-no-files-found: error
+
+  windows-consumer:
+    needs: windows
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mp: ["ON", "OFF"]
+        config: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: windows-consumer
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: win64-${{ matrix.config }}-mp-${{ matrix.mp }}
+          path: packages
+      - shell: pwsh
+        run: |
+          Expand-Archive -Path packages/*.zip -DestinationPath installed
+          $prefix = (Get-ChildItem installed -Directory).FullName
+          cmake -S windows-consumer -B client -A x64 "-Dpth_DIR=$prefix/lib/cmake/pth" -DEXPECT_MP=${{ matrix.mp }}
+      - run: cmake --build client --config ${{ matrix.config }}
+      - run: ctest --test-dir client -C ${{ matrix.config }} --output-on-failure
+
   # ---- Linux and macOS run natively on GitHub-hosted runners ----------------
   native:
     name: ${{ matrix.name }}

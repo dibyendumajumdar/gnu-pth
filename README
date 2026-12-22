@@ -47,7 +47,7 @@
   SUPPORTED PLATFORMS
 
   CPU:  x86_64 (Intel/AMD 64-bit) and arm64 / aarch64.
-  OS:   Linux, FreeBSD, macOS.
+  OS:   Linux, FreeBSD, macOS, Windows (partial)
 
   Machine-context method:
     o  mcsc  -  ucontext(3); default on Linux and FreeBSD.

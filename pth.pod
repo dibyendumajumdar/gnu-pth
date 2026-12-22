@@ -1746,6 +1746,28 @@ the only error possible.
 
 =back
 
+=head2 Native Windows capabilities
+
+Check C<PTH_HAVE_POSIX> before using POSIX-only declarations. The native
+Windows x64 package exports the CMake target C<pth::pth>, including its
+Winsock dependency and the C<PTH_MP> definition when enabled.
+
+ Facility                      Native Windows x64
+ Spawn, yield, join, cancel     Windows fibers
+ Parallel schedulers           C11 workers with PTH_MP
+ Mutexes, conditions, keys     Supported
+ Timers and message ports      Supported
+ PTH_EVENT_FD                  Winsock sockets via wepoll
+ Cooperative TCP and UDP       Supported
+ Select and signal events      Fail with ENOSYS
+ User-supplied stack address   Fails with ENOSYS
+ POSIX file and pipe I/O       Unavailable
+ fork and POSIX signals        Unavailable
+
+A blocking native call stalls all green threads on the calling scheduler.
+Initialize and shut down Pth on the same ordinary Windows thread.
+Join workers' green threads before calling C<pth_mp_shutdown> and C<pth_kill>.
+
 =head2 Native Windows Socket API
 
 The native Windows build provides pth_connect(3), pth_accept(3),

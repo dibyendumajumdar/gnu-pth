@@ -4,7 +4,9 @@
 #include "pth.h"
 #include <stdio.h>
 #include <stdlib.h>
+#if PTH_HAVE_POSIX
 #include <signal.h>
+#endif
 
 #define NSCHED 4
 
@@ -27,6 +29,7 @@ static void *async_target(void *arg)
     return (void *)0x2;
 }
 
+#if PTH_HAVE_POSIX
 /* raise target: waits for SIGUSR1 delivered per-thread, returns the signo */
 static void *raise_target(void *arg)
 {
@@ -37,6 +40,8 @@ static void *raise_target(void *arg)
     pth_sigwait(&set, &sig);
     return (void *)(long)sig;
 }
+
+#endif
 
 int main(void)
 {
@@ -71,6 +76,7 @@ int main(void)
            ret==PTH_CANCELED?"PTH_CANCELED":"?", ret==PTH_CANCELED?"OK":"FAIL");
     if (ret != PTH_CANCELED) fails++;
 
+#if PTH_HAVE_POSIX
     /* 3: raise SIGUSR1 to a sigwaiting thread on scheduler 3 */
     t = pth_spawn_on(3, attr, raise_target, NULL);
     pth_nap(pth_time(0, 5000));                  /* let it enter sigwait */
@@ -81,8 +87,11 @@ int main(void)
            (long)ret, SIGUSR1, (long)ret==SIGUSR1?"OK":"FAIL");
     if ((long)ret != SIGUSR1) fails++;
 
+#else
+    puts("SIGUSR1 delivery unsupported on native Windows");
+#endif
     pth_attr_destroy(attr);
     pth_mp_shutdown();
-    printf(fails==0 ? "ALL CANCEL/RAISE-MP TESTS PASSED\n" : "%d CANCEL/RAISE-MP TESTS FAILED\n", fails);
+    pth_kill();
     return fails==0 ? 0 : 1;
 }

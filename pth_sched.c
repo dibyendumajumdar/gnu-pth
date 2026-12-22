@@ -2768,6 +2768,10 @@ static int pth_worker_start(pth_gsched_t *g)
 #if PTH_HAVE_POSIX
     return PTH_OS_CREATE(&g->osthread, pth_gsched_bootstrap, g);
 #else
+#ifdef PTH_WIN_TEST
+    if (pth_test_fail(FAIL_WORKER, g->id))
+        return EAGAIN;
+#endif
     int rc = thrd_create(&g->osthread, pth_worker_main, g);
     if (rc == thrd_success)
         return 0;

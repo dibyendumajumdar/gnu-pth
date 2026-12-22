@@ -1,6 +1,6 @@
 # Native Windows port of GNU Pth
 
-**Status:** Phase 5 supports native M:N scheduling and cooperative TCP
+**Status:** Phase 6 packages native M:N scheduling and cooperative TCP
 and UDP I/O through vendored wepoll. A blocking native call stalls every
 green thread on its scheduler.
 
@@ -20,6 +20,67 @@ Repeat the build and test commands with Release for the optimized build.
 New builds default to `PTH_MP=ON`. Set it explicitly when reusing a Phase 2
 build directory. Use `-DPTH_MP=OFF` for a single-scheduler build. Unix
 defaults are unchanged.
+
+### Installation and package verification
+
+After building Release, run these commands from the source root.
+
+```powershell
+cmake --install build-win --config Release --prefix "$PWD/stage"
+cpack --config build-win/CPackConfig.cmake -C Release -B packages/Release
+cmake -S windows-consumer -B client -A x64 "-Dpth_DIR=$PWD/stage/lib/cmake/pth" -DEXPECT_MP=ON
+cmake --build client --config Release
+ctest --test-dir client -C Release --output-on-failure
+```
+
+For a ZIP, extract it and point `pth_DIR` at the extracted package's
+`lib/cmake/pth`. The example needs only CMake, an x64 MSVC toolchain and
+the installed package. It uses `find_package(pth CONFIG REQUIRED)` and
+links `pth::pth`, which supplies the public header path, Winsock linkage
+and the MP definition. The program exchanges a loopback UDP datagram
+across schedulers when MP is enabled. Pass `-DEXPECT_MP=OFF` for single mode.
+
+Keep MP and single builds in separate prefixes. Debug (`pthd.lib`) and
+Release (`pth.lib`) can share a prefix within a mode. Match the consumer
+configuration and MSVC runtime to the library (default /MDd or /MD).
+Create ZIPs in separate configuration directories because their names
+include the scheduler mode only. The archive includes the vendored wepoll
+code in the static library and both projects' license notices.
+
+CI builds both modes in Debug and Release, repeats the socket, lifecycle
+and applicable worker tests three times, then builds the example against
+each extracted ZIP on a separate Windows runner. Only the test library
+contains failure injection hooks. The lifecycle test forces failed fiber,
+poller, wake socket and worker setup, checks recovery and reports handle
+and private byte counts across 32 cycles after warmup.
+
+### Windows performance sample
+
+Configure with `-DPTH_BUILD_BENCHMARKS=ON`, build Release and run
+`build-win/Release/bench_windows.exe`. The following are column-wise
+medians of three runs per mode on Windows 10 build 19045, Intel Core
+i9-9980HK (16 logical processors), MSVC 19.52.37032 x64 Release, NMake.
+
+| Measurement | MP off, 1 scheduler | MP on, 4 schedulers |
+|---|---:|---:|
+| Fiber transfers/s | 5,505,507 | 5,468,554 |
+| Idle CPU seconds over 3 s | 0 recorded | 0 recorded |
+| Private bytes per parked fiber | 35,584 | 35,536 |
+| Message delivery p50 / p95 / p99 (µs) | 4.4 / 4.7 / 6.6 | 186.0 / 256.2 / 281.9 |
+| Locked increments/s, all tasks on scheduler 0 | 23,529,412 | 5,376,995 |
+| Locked increments/s, tasks spread across 4 schedulers | n/a | 5,755,131 |
+
+The yield loop counts two transfers per yield over 500,000 iterations
+after warmup, including scheduler overhead. Process CPU accounting can
+miss short bursts. Memory is the change in private commit divided by
+256 mutex waiters, including allocator overhead. Each of 500 messages
+follows a 2 ms requested nap to let the receiver park. Timing starts
+before enqueue and ends when the wait returns on the last scheduler,
+so the MP case includes a remote wake. Eight tasks perform 25,000
+protected increments each, including spawn and join in elapsed time.
+On one scheduler tasks can run serially without contention. MP results
+with all tasks on scheduler 0 ranged from 4.3 to 13.7 million increments/s.
+These samples are local baselines, unsuitable as CI thresholds.
 
 ### Current Windows behavior
 
