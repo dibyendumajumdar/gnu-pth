@@ -39,6 +39,12 @@
 #endif
 
     /* essential headers */
+#define PTH_HAVE_POSIX @PTH_HAVE_POSIX@
+#if !PTH_HAVE_POSIX
+#include <stddef.h>
+#include <time.h>
+#include <winsock2.h>     /* struct timeval */
+#else
 #include <sys/types.h>     /* for ssize_t, off_t  */
 #include <time.h>          /* for struct timespec */
 #include <sys/time.h>      /* for struct timeval  */
@@ -56,6 +62,7 @@
 @FALLBACK_SIG_ATOMIC_T@
 @FALLBACK_NFDS_T@
 #endif /* !_PTHREAD_PRIVATE */
+#endif
 
     /* extra structure definitions */
 struct timeval;
@@ -88,7 +95,7 @@ struct timespec;
 #endif
 
     /* check if the user requests a bigger FD_SETSIZE than we can handle */
-#if defined(FD_SETSIZE)
+#if PTH_HAVE_POSIX && defined(FD_SETSIZE)
 #if FD_SETSIZE > @PTH_FDSETSIZE@
 #error "FD_SETSIZE is larger than what GNU Pth can handle."
 #endif
@@ -351,6 +358,7 @@ enum {
     PTH_FDMODE_NONBLOCK
 };
 
+#if PTH_HAVE_POSIX
     /* optionally fake poll(2) data structure and options */
 #ifndef _PTHREAD_PRIVATE
 #define PTH_FAKE_POLL @PTH_FAKE_POLL@
@@ -423,6 +431,7 @@ struct iovec {
 #endif
 #endif
 #endif /* !_PTHREAD_PRIVATE */
+#endif
 
     /* extension support */
 #define PTH_EXT_SFIO @PTH_EXT_SFIO@
@@ -464,12 +473,16 @@ extern int            pth_nap(pth_time_t);
 extern int            pth_wait(pth_event_t);
 extern int            pth_cancel(pth_t);
 extern int            pth_abort(pth_t);
+#if PTH_HAVE_POSIX
 extern int            pth_raise(pth_t, int);
+#endif
 extern int            pth_join(pth_t, void **);
 extern void           pth_exit(void *);
 
     /* utility functions */
+#if PTH_HAVE_POSIX
 extern int            pth_fdmode(int, int);
+#endif
 extern pth_time_t     pth_time(long, long);
 extern pth_time_t     pth_timeout(long, long);
 
@@ -506,10 +519,12 @@ extern int            pth_msgport_reply(pth_message_t *);
 extern int            pth_cleanup_push(void (*)(void *), void *);
 extern int            pth_cleanup_pop(int);
 
+#if PTH_HAVE_POSIX
     /* process forking functions */
 extern int            pth_atfork_push(void (*)(void *), void (*)(void *), void (*)(void *), void *);
 extern int            pth_atfork_pop(void);
 extern pid_t          pth_fork(void);
+#endif
 
     /* synchronization functions */
 extern int            pth_mutex_init(pth_mutex_t *);
@@ -525,6 +540,7 @@ extern int            pth_cond_notify(pth_cond_t *, int);
 extern int            pth_barrier_init(pth_barrier_t *, int);
 extern int            pth_barrier_reach(pth_barrier_t *);
 
+#if PTH_HAVE_POSIX
     /* user-space context functions */
 extern int            pth_uctx_create(pth_uctx_t *);
 extern int            pth_uctx_make(pth_uctx_t, char *, size_t, const sigset_t *, void (*)(void *), void *, pth_uctx_t);
@@ -550,9 +566,11 @@ extern ssize_t        pth_recvfrom_ev(int, void *, size_t, int, struct sockaddr 
 extern ssize_t        pth_sendto_ev(int, const void *, size_t, int, const struct sockaddr *, socklen_t, pth_event_t);
 
     /* standard replacement functions */
+#endif
 extern int            pth_nanosleep(const struct timespec *, struct timespec *);
 extern int            pth_usleep(unsigned int);
 extern unsigned int   pth_sleep(unsigned int);
+#if PTH_HAVE_POSIX
 extern pid_t          pth_waitpid(pid_t, int *, int);
 extern int            pth_system(const char *);
 extern int            pth_sigmask(int, const sigset_t *, sigset_t *);
@@ -572,6 +590,7 @@ extern ssize_t        pth_recvfrom(int, void *, size_t, int, struct sockaddr *, 
 extern ssize_t        pth_sendto(int, const void *, size_t, int, const struct sockaddr *, socklen_t);
 extern ssize_t        pth_pread(int, void *, size_t, off_t);
 extern ssize_t        pth_pwrite(int, const void *, size_t, off_t);
+#endif
 
 END_DECLARATION
 

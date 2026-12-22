@@ -1,6 +1,27 @@
 # Native Windows port of GNU Pth
 
-**Status:** Proposal. No Windows backend has been implemented or benchmarked.
+**Status:** Phase 1 generates headers and tests the public API declarations.
+The Windows runtime and library target are still pending.
+
+### Building the Windows header test
+
+Use Visual Studio 2026 x64, CMake 4.2 or newer for its generator, and
+Python 3.8 or newer for private header generation. No Git Bash is needed.
+From the project root in PowerShell run
+
+```powershell
+cmake -S . -B build-win -G "Visual Studio 18 2026" -A x64
+cmake --build build-win --config Debug
+ctest --test-dir build-win -C Debug --output-on-failure
+```
+
+Repeat the build and test commands with Release for the optimized build.
+The default M:N configuration probes C11 threads and MSVC experimental
+C11 atomics separately. Use `-DPTH_MP=OFF` to skip both checks.
+The generated public header exposes `PTH_HAVE_POSIX` as 0 on Windows
+and 1 on Unix. Private declarations still contain Unix implementation
+details that will be isolated as the runtime is ported.
+
 This document complements [MULTISCHED-DESIGN.md](MULTISCHED-DESIGN.md).
 
 ## 1. Goals and scope

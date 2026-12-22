@@ -12,11 +12,6 @@ set(PTH_VERSION_STR "${CMAKE_MATCH_1} (${CMAKE_MATCH_2})")
 set(PTH_VERSION_SHORT "${CMAKE_MATCH_1}")
 
 project(pth VERSION ${PTH_VERSION_SHORT} LANGUAGES C)
-enable_language(ASM)   # for the vendored Boost.Context fcontext asm (bctx method)
-
-if(WIN32 AND NOT CYGWIN)
-    message(FATAL_ERROR "GNU Pth requires a POSIX platform (Linux, macOS, BSD, WSL, Cygwin).")
-endif()
 
 # -- options -----------------------------------------------------------------
 option(PTH_BUILD_TESTS   "Build test programs"                        ON)
@@ -26,7 +21,12 @@ option(PTH_SYSCALL_SOFT  "Enable soft system call mapping"            OFF)
 option(PTH_SYSCALL_HARD  "Enable hard system call mapping"            OFF)
 option(PTH_MP            "Enable multi-scheduler (multi-CPU) support" ON)
 option(PTH_COND_LEGACY_YIELD "Retain the original eager same-scheduler yield in pth_cond_notify" OFF)
-option(PTH_SCHED_POLL   "Use poll(2) not select(2) in the scheduler core (no FD_SETSIZE ceiling)" ON)
+if(WIN32 AND NOT CYGWIN)
+    set(_poll_default OFF)
+else()
+    set(_poll_default ON)
+endif()
+option(PTH_SCHED_POLL   "Use poll(2) not select(2) in the scheduler core (no FD_SETSIZE ceiling)" ${_poll_default})
 # The scalable readiness backend defaults to the platform-native one: epoll(7)
 # on Linux, kqueue(2) on *BSD/macOS. Fall back with -DPTH_SCHED_EPOLL=OFF /
 # -DPTH_SCHED_KQUEUE=OFF (leaving PTH_SCHED_POLL for poll(2), or all OFF for select(2)).
@@ -45,7 +45,29 @@ option(PTH_SCHED_KQUEUE "Use kqueue(2) persistent readiness in the scheduler cor
 # BUILD_SHARED_LIBS selects static (default) vs shared library
 
 # mctx override; empty = autodetect
-set(PTH_MCTX_MTH "" CACHE STRING "Force mctx method (mcsc, bctx)")
+set(PTH_MCTX_MTH "" CACHE STRING "Force mctx method (mcsc, bctx, fiber)")
+
+set(GEN "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${GEN}")
+
+# pth_p.h inputs (extracts `#if cpp` sections of the sources)
+set(PTH_HSRCS
+    pth_compat.c pth_debug.c pth_syscall.c pth_errno.c pth_ring.c pth_mctx.c
+    pth_uctx.c pth_clean.c pth_time.c pth_tcb.c pth_util.c pth_pqueue.c
+    pth_event.c pth_sched.c pth_data.c pth_msg.c pth_cancel.c pth_sync.c
+    pth_attr.c pth_lib.c pth_fork.c pth_high.c pth_ext.c pth_string.c pthread.c)
+set(_hsrc_paths "")
+foreach(f ${PTH_HSRCS})
+    list(APPEND _hsrc_paths "${CMAKE_CURRENT_SOURCE_DIR}/${f}")
+endforeach()
+
+if(WIN32 AND NOT CYGWIN)
+    set(PTH_HAVE_POSIX 0)
+    include(cmake/Windows.cmake)
+    return()
+endif()
+set(PTH_HAVE_POSIX 1)
+enable_language(ASM)   # vendored Boost.Context fcontext
 
 if(PTH_BUILD_PTHREAD)
     set(PTH_SYSCALL_SOFT ON)  # required for the pthread emulation
@@ -379,8 +401,6 @@ endif()
 set(PTH_SYSCALL_LIBS "" CACHE STRING "Colon-separated libc paths for hard syscall mapping")
 
 # -- generate headers -----------------------------------------------------------
-set(GEN "${CMAKE_CURRENT_BINARY_DIR}/generated")
-file(MAKE_DIRECTORY "${GEN}")
 
 # pth_acdef.h (autoheader equivalent)
 set(PTH_MCTX_MTH "${PTH_MCTX_MTH_RESOLVED}")
@@ -395,16 +415,6 @@ if(PTH_BUILD_PTHREAD)
     configure_file(pthread.h.in "${GEN}/pthread.h" @ONLY)
 endif()
 
-# pth_p.h via shtool scpp (extracts `#if cpp` sections of the sources)
-set(PTH_HSRCS
-    pth_compat.c pth_debug.c pth_syscall.c pth_errno.c pth_ring.c pth_mctx.c
-    pth_uctx.c pth_clean.c pth_time.c pth_tcb.c pth_util.c pth_pqueue.c
-    pth_event.c pth_sched.c pth_data.c pth_msg.c pth_cancel.c pth_sync.c
-    pth_attr.c pth_lib.c pth_fork.c pth_high.c pth_ext.c pth_string.c pthread.c)
-set(_hsrc_paths "")
-foreach(f ${PTH_HSRCS})
-    list(APPEND _hsrc_paths "${CMAKE_CURRENT_SOURCE_DIR}/${f}")
-endforeach()
 find_program(SH_PROGRAM sh REQUIRED)
 add_custom_command(
     OUTPUT "${GEN}/pth_p.h"
