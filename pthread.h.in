@@ -514,6 +514,12 @@ extern ssize_t            __pthread_pread(int, void *, size_t, off_t);
 extern ssize_t            __pthread_pwrite(int, const void *, size_t, off_t);
 
 #if _POSIX_THREAD_SYSCALL_SOFT && !defined(_PTHREAD_PRIVATE)
+    /* Declare every mapped function before renaming it, so that a later
+       include of its header is a no-op (see the same block in pth.h).
+       The headers not listed here are included above. */
+#include <stdlib.h>        /* system */
+#include <sys/wait.h>      /* waitpid */
+#include <sys/select.h>    /* select */
 #define fork       __pthread_fork
 #define sleep      __pthread_sleep
 #define nanosleep  __pthread_nanosleep

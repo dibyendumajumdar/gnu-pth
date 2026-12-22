@@ -625,6 +625,21 @@ END_DECLARATION
 
     /* soft system call mapping support */
 #if PTH_SYSCALL_SOFT && !defined(_PTH_PRIVATE)
+    /* Include every header that declares a mapped function before
+       renaming it, so that a later include by the application is a no-op.
+       Otherwise the header's own declarations are renamed too. With
+       _FORTIFY_SOURCE, which many compilers enable when optimizing,
+       <unistd.h> defines read() as an inline wrapper; renamed, that
+       wrapper replaces pth_read() with a blocking read(2). */
+#include <stdlib.h>        /* system */
+#include <unistd.h>        /* fork, read, write, pread, pwrite, sleep, usleep */
+#include <signal.h>        /* sigprocmask, sigwait */
+#include <time.h>          /* nanosleep */
+#include <sys/wait.h>      /* waitpid */
+#include <sys/select.h>    /* select, pselect */
+#include <sys/socket.h>    /* connect, accept, recv, send, recvfrom, sendto */
+#include <sys/uio.h>       /* readv, writev */
+#include <poll.h>          /* poll */
 #define fork          pth_fork
 #define waitpid       pth_waitpid
 #define system        pth_system
