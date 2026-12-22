@@ -41,10 +41,15 @@ struct pth_event_st {
     pth_status_t ev_status;
     int ev_type;
     int ev_goal;
+#if !PTH_HAVE_POSIX
+    int64_t deadline_us;
+#endif
     union {
+#if PTH_HAVE_POSIX
         struct { int fd; }                                          FD;
         struct { int *n; int nfd; fd_set *rfds, *wfds, *efds; }     SELECT;
         struct { sigset_t *sigs; int *sig; }                        SIGS;
+#endif
         struct { pth_time_t tv; }                                   TIME;
         struct { pth_msgport_t mp; }                                MSG;
         struct { pth_mutex_t *mutex; }                              MUTEX;
@@ -74,6 +79,10 @@ pth_event_t pth_event(unsigned long spec, ...)
     pth_key_t *ev_key;
     va_list ap;
 
+#if !PTH_HAVE_POSIX
+    if (spec & (PTH_EVENT_FD | PTH_EVENT_SELECT | PTH_EVENT_SIGS))
+        return pth_error(NULL, ENOSYS);
+#endif
     va_start(ap, spec);
 
     /* allocate new or reuse static or supplied event structure */
@@ -116,6 +125,7 @@ pth_event_t pth_event(unsigned long spec, ...)
     ev->ev_status = PTH_STATUS_PENDING;
 
     /* initialize event specific ingredients */
+#if PTH_HAVE_POSIX
     if (spec & PTH_EVENT_FD) {
         /* filedescriptor event */
         int fd = va_arg(ap, int);
@@ -151,9 +161,14 @@ pth_event_t pth_event(unsigned long spec, ...)
         ev->ev_args.SIGS.sigs = sigs;
         ev->ev_args.SIGS.sig = sig;
     }
-    else if (spec & PTH_EVENT_TIME) {
+    else
+#endif
+    if (spec & PTH_EVENT_TIME) {
         /* interrupt request event */
         pth_time_t tv = va_arg(ap, pth_time_t);
+#if !PTH_HAVE_POSIX
+        ev->deadline_us = 0;
+#endif
         ev->ev_type = PTH_EVENT_TIME;
         ev->ev_goal = (int)(spec & (PTH_UNTIL_OCCURRED));
         ev->ev_args.TIME.tv = tv;
@@ -240,6 +255,7 @@ int pth_event_extract(pth_event_t ev, ...)
     va_start(ap, ev);
 
     /* extract event specific ingredients */
+#if PTH_HAVE_POSIX
     if (ev->ev_type & PTH_EVENT_FD) {
         /* filedescriptor event */
         int *fd = va_arg(ap, int *);
@@ -252,7 +268,9 @@ int pth_event_extract(pth_event_t ev, ...)
         *sigs = ev->ev_args.SIGS.sigs;
         *sig = ev->ev_args.SIGS.sig;
     }
-    else if (ev->ev_type & PTH_EVENT_TIME) {
+    else
+#endif
+    if (ev->ev_type & PTH_EVENT_TIME) {
         /* interrupt request event */
         pth_time_t *tv = va_arg(ap, pth_time_t *);
         *tv = ev->ev_args.TIME.tv;

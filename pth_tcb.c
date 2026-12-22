@@ -60,9 +60,11 @@ struct pth_st {
     /* event handling */
     pth_event_t    events;               /* events the tread is waiting for             */
 
+#if PTH_HAVE_POSIX
     /* per-thread signal handling */
     sigset_t       sigpending;           /* set    of pending signals                   */
     int            sigpendcnt;           /* number of pending signals                   */
+#endif
 
     /* machine context */
     pth_mctx_t     mctx;                 /* last saved machine state of thread          */
@@ -132,6 +134,9 @@ intern pth_t pth_tcb_alloc(unsigned int stacksize, void *stackaddr)
     t->stack      = NULL;
     t->stackguard = NULL;
     t->stackloan  = (stackaddr != NULL ? TRUE : FALSE);
+#if !PTH_HAVE_POSIX
+    memset(&t->mctx, 0, sizeof(t->mctx));
+#else
     if (stacksize > 0) { /* stacksize == 0 means "main" thread */
         if (stackaddr != NULL)
             t->stack = (char *)(stackaddr);
@@ -150,6 +155,7 @@ intern pth_t pth_tcb_alloc(unsigned int stacksize, void *stackaddr)
 #endif
         *t->stackguard = 0xDEAD;
     }
+#endif
     return t;
 }
 
@@ -158,8 +164,12 @@ intern void pth_tcb_free(pth_t t)
 {
     if (t == NULL)
         return;
+#if PTH_HAVE_POSIX
     if (t->stack != NULL && !t->stackloan)
         free(t->stack);
+#else
+    pth_fiber_release(t);
+#endif
     if (t->data_value != NULL)
         free(t->data_value);
     if (t->cleanups != NULL)

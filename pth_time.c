@@ -42,7 +42,9 @@ intern pth_time_t pth_time_zero = { 0L, 0L };
 /* sleep for a specified amount of microseconds */
 intern void pth_time_usleep(unsigned long usec)
 {
-#ifdef HAVE_USLEEP
+#if !PTH_HAVE_POSIX
+    Sleep(usec / 1000 + (usec % 1000 != 0));
+#elif defined(HAVE_USLEEP)
     usleep((unsigned int )usec);
 #else
     struct timeval timeout;
@@ -55,7 +57,9 @@ intern void pth_time_usleep(unsigned long usec)
 
 /* calculate: t1 = t2 */
 #if cpp
-#if defined(HAVE_GETTIMEOFDAY_ARGS1)
+#if !PTH_HAVE_POSIX
+#define __gettimeofday(t) pth_win_walltime(t)
+#elif defined(HAVE_GETTIMEOFDAY_ARGS1)
 #define __gettimeofday(t) gettimeofday(t)
 #else
 #define __gettimeofday(t) gettimeofday(t, NULL)

@@ -9,6 +9,7 @@
 **  re-queue behind the others (strict round-robin, run length 1).
 */
 #include "pth.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +25,7 @@ static long counter;
 
 static void *worker(void *arg)
 {
-    long id = (long)arg;
+    long id = (long)(intptr_t)arg;
     int i;
     for (i = 0; i < ITER; i++) {
         pth_mutex_acquire(&mtx, FALSE, NULL);
@@ -60,7 +61,7 @@ static int run_case(pth_attr_t attr, int fair, int *out_maxrun)
 
     pth_mutex_acquire(&mtx, FALSE, NULL);          /* hold it */
     for (i = 0; i < N; i++)
-        th[i] = pth_spawn(attr, worker, (void *)i);
+        th[i] = pth_spawn(attr, worker, (void *)(intptr_t)i);
     for (i = 0; i < 4*N; i++)                       /* let all N park */
         pth_yield(NULL);
     pth_mutex_release(&mtx);                        /* policy governs from here */

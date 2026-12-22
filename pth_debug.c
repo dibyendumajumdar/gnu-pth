@@ -27,6 +27,9 @@
                                   core keeps dumping.'' 
                                               -- Unknown  */
 #include "pth_p.h"
+#if !PTH_HAVE_POSIX
+#define getpid GetCurrentProcessId
+#endif
 
 #if cpp
 
@@ -72,7 +75,11 @@ intern void pth_debug(const char *file, int line, int argc, const char *fmt, ...
         va_end(ap);
         n = strlen(str);
         str[n++] = '\n';
+#if PTH_HAVE_POSIX
         pth_sc(write)(STDERR_FILENO, str, n);
+#else
+        fwrite(str, 1, n, stderr);
+#endif
     }
     return;
 }
@@ -86,8 +93,8 @@ intern void pth_dumpstate(FILE *fp)
     pth_dumpqueue(fp, "NEW", &pth_NQ);
     pth_dumpqueue(fp, "READY", &pth_RQ);
     fprintf(fp, "| Thread Queue RUNNING:\n");
-    fprintf(fp, "|   1. thread 0x%lx (\"%s\")\n",
-            (unsigned long)pth_current, pth_current->name);
+    fprintf(fp, "|   1. thread %p (\"%s\")\n",
+            (void *)pth_current, pth_current->name);
     pth_dumpqueue(fp, "WAITING", &pth_WQ);
     pth_dumpqueue(fp, "SUSPENDED", &pth_SQ);
     pth_dumpqueue(fp, "DEAD", &pth_DQ);
@@ -107,7 +114,7 @@ intern void pth_dumpqueue(FILE *fp, const char *qn, pth_pqueue_t *q)
         fprintf(fp, "|   no threads\n");
     i = 1;
     for (t = pth_pqueue_head(q); t != NULL; t = pth_pqueue_walk(q, t, PTH_WALK_NEXT)) {
-        fprintf(fp, "|   %d. thread 0x%lx (\"%s\")\n", i++, (unsigned long)t, t->name);
+        fprintf(fp, "|   %d. thread %p (\"%s\")\n", i++, (void *)t, t->name);
     }
     return;
 }

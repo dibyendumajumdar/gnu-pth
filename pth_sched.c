@@ -96,11 +96,13 @@ struct pth_gsched_st {
     pth_pqueue_t DQ;           /* queue of terminated threads           */
     int          favournew;    /* favour new threads on startup         */
     float        loadval;      /* average scheduler load value          */
+#if PTH_HAVE_POSIX
     int          sigpipe[2];   /* internal signal occurrence pipe       */
     sigset_t     sigpending;   /* mask of pending signals               */
     sigset_t     sigblock;     /* mask of signals we block in scheduler */
     sigset_t     sigcatch;     /* mask of signals we have to catch      */
     sigset_t     sigraised;    /* mask of raised signals                */
+#endif
     pth_time_t   loadticknext; /* next time point for load calculation  */
     pth_time_t   loadtickgap;  /* interval between load calculations    */
     void * volatile inbox;     /* wakeup inbox: MPSC stack of pth_gmsg_t */
@@ -188,12 +190,19 @@ intern pth_gsched_tabreg_t pth_gsched_tabreg = { { NULL } }; /* registry of all 
 intern pth_atomic_t  pth_gsched_ntab = PTH_ATOMIC_INIT(1);/* number of schedulers             */
 intern pth_atomic_t  pth_gsched_nexited = PTH_ATOMIC_INIT(0); /* auxiliaries that have exited */
 
+#if PTH_HAVE_POSIX
+#define pth_sched_clock(tv) pth_time_set(tv, PTH_TIME_NOW)
+#else
+#define pth_sched_clock(tv) pth_win_monotonic(tv)
+#endif
+
 /* initialize the scheduler ingredients */
 intern int pth_scheduler_init(void)
 {
     pth_gsched_t *g = pth_gsched_active;
     pth_time_t gap = PTH_TIME(1,0);
 
+#if PTH_HAVE_POSIX
     /* create the internal signal pipe */
     if (pipe(g->sigpipe) == -1)
         return pth_error(FALSE, errno);
@@ -204,6 +213,7 @@ intern int pth_scheduler_init(void)
 #if defined(PTH_SCHED_EPOLL) || defined(PTH_SCHED_KQUEUE)
     if (!pth_evp_init(g))
         return pth_error(FALSE, errno);
+#endif
 #endif
 
     /* initialize the essential threads */
@@ -223,7 +233,7 @@ intern int pth_scheduler_init(void)
     /* initialize load support */
     g->loadval = 1.0;
     pth_time_set(&g->loadtickgap, &gap);
-    pth_time_set(&g->loadticknext, PTH_TIME_NOW);
+    pth_sched_clock(&g->loadticknext);
 
     /* initialize the wakeup inbox */
     g->inbox = NULL;
@@ -272,15 +282,21 @@ intern void pth_scheduler_kill(void)
 {
     pth_gsched_t *g = pth_gsched_active;
 
+#if !PTH_HAVE_POSIX
+    /* Cleanup of the main thread can enqueue a final synchronization wake. */
+    pth_gsched_drain(g);
+#endif
     /* drop all threads */
     pth_scheduler_drop();
 
+#if PTH_HAVE_POSIX
     /* remove the internal signal pipe */
 #if defined(PTH_SCHED_EPOLL) || defined(PTH_SCHED_KQUEUE)
     pth_evp_kill(g);
 #endif
     close(g->sigpipe[0]);
     close(g->sigpipe[1]);
+#endif
     return;
 }
 /*
@@ -307,8 +323,10 @@ intern int pth_gsched_post(pth_gsched_t *g, int kind, pth_t t, pth_event_t ev)
         head = pth_atomic_ptr_load(&g->inbox);
         m->next = (pth_gmsg_t *)head;
     } while (!pth_atomic_ptr_cas(&g->inbox, head, m));
+#if PTH_HAVE_POSIX
     if (g != pth_gsched_active)
         pth_sc(write)(g->sigpipe[1], "!", 1);
+#endif
     return TRUE;
 }
 
@@ -317,6 +335,7 @@ intern int pth_gsched_wake(pth_gsched_t *g, pth_t t, pth_event_t ev)
     return pth_gsched_post(g, PTH_GMSG_WAKE, t, ev);
 }
 
+#if PTH_HAVE_POSIX
 /* like pth_gsched_post but carries a signal number for PTH_GMSG_RAISE */
 intern int pth_gsched_post_raise(pth_gsched_t *g, pth_t t, int sig)
 {
@@ -338,6 +357,7 @@ intern int pth_gsched_post_raise(pth_gsched_t *g, pth_t t, int sig)
     return TRUE;
 }
 
+#endif
 /*
  * Nudge every scheduler other than the caller's by writing a byte to its
  * signal pipe, so a scheduler asleep in poll(2)/select(2) wakes up and
@@ -392,6 +412,7 @@ intern int pth_gsched_drain(pth_gsched_t *g)
         }
         else if (rev->kind == PTH_GMSG_SPAWN) {
             /* adopt a remotely spawned thread into our new queue */
+#if PTH_HAVE_POSIX
 #if PTH_MCTX_MTH(mcsc)
             /* the machine context was created on the spawner's OS thread
                and carries its signal mask; auxiliary schedulers run with
@@ -401,6 +422,7 @@ intern int pth_gsched_drain(pth_gsched_t *g)
 #elif PTH_MCTX_MTH(bctx)
             if (g->id != 0)
                 sigfillset(&rev->thread->mctx.sysmask);
+#endif
 #endif
             rev->thread->state = PTH_STATE_NEW;
             pth_pqueue_insert(&g->NQ, rev->thread->prio, rev->thread);
@@ -422,10 +444,12 @@ intern int pth_gsched_drain(pth_gsched_t *g)
                thread's TCB and run queues (see pth_cancel.c) */
             (void)pth_cancel_local(rev->thread);
         }
+#if PTH_HAVE_POSIX
         else if (rev->kind == PTH_GMSG_RAISE) {
             /* deliver a cross-scheduler raised signal locally (see pth_lib.c) */
             pth_raise_local(rev->thread, rev->sig);
         }
+#endif
         else if (rev->kind == PTH_GMSG_SUSPEND) {
             /* suspend a thread we own (see pth_lib.c) */
             (void)pth_suspend_local(rev->thread);
@@ -482,12 +506,18 @@ intern int pth_gsched_drain(pth_gsched_t *g)
 intern void *pth_scheduler(void *dummy)
 {
     pth_gsched_t *g = pth_gsched_active;
+#if PTH_HAVE_POSIX
     sigset_t sigs;
+#else
+    pth_time_t dispatch;
+#endif
     pth_time_t running;
     pth_time_t snapshot;
+#if PTH_HAVE_POSIX
     struct sigaction sa;
     sigset_t ss;
     int sig;
+#endif
     pth_t t;
 
     /*
@@ -498,12 +528,14 @@ intern void *pth_scheduler(void *dummy)
     /* mark this thread as the special scheduler thread */
     g->sched->state = PTH_STATE_SCHEDULER;
 
+#if PTH_HAVE_POSIX
     /* block all signals in the scheduler thread */
     sigfillset(&sigs);
     pth_sc(sigprocmask)(SIG_SETMASK, &sigs, NULL);
+#endif
 
     /* initialize the snapshot time for bootstrapping the loop */
-    pth_time_set(&snapshot, PTH_TIME_NOW);
+    pth_sched_clock(&snapshot);
 
     /*
      * endless scheduler loop
@@ -543,7 +575,7 @@ intern void *pth_scheduler(void *dummy)
                     && pth_pqueue_elements(&g->WQ) == 0
                     && pth_pqueue_elements(&g->SQ) == 0)
                     pth_mctx_switch(&g->sched->mctx, &g->bootmctx);
-                pth_time_set(&snapshot, PTH_TIME_NOW);
+                pth_sched_clock(&snapshot);
                 pth_sched_eventmanager(&snapshot, FALSE /* wait */);
                 continue;
             }
@@ -557,7 +589,7 @@ intern void *pth_scheduler(void *dummy)
             if (   pth_pqueue_elements(&g->WQ) > 0
                 || pth_pqueue_elements(&g->NQ) > 0
                 || pth_pqueue_elements(&g->SQ) > 0) {
-                pth_time_set(&snapshot, PTH_TIME_NOW);
+                pth_sched_clock(&snapshot);
                 pth_sched_eventmanager(&snapshot, FALSE /* wait */);
                 continue;
             }
@@ -568,6 +600,7 @@ intern void *pth_scheduler(void *dummy)
         pth_debug4("pth_scheduler: thread \"%s\" selected (prio=%d, qprio=%d)",
                    g->current->name, g->current->prio, g->current->q_prio);
 
+#if PTH_HAVE_POSIX
         /*
          * Raise additionally thread-specific signals
          * (they are delivered when we switch the context)
@@ -586,6 +619,7 @@ intern void *pth_scheduler(void *dummy)
                         kill(getpid(), sig);
         }
 
+#endif
         /*
          * Set running start time for new thread
          * and perform a context switch to it
@@ -597,7 +631,13 @@ intern void *pth_scheduler(void *dummy)
         pth_time_set(&g->current->lastran, PTH_TIME_NOW);
 
         /* update scheduler times */
+#if PTH_HAVE_POSIX
         pth_time_set(&running, &g->current->lastran);
+#else
+        /* lastran is a public wall timestamp. Measure elapsed time with QPC. */
+        pth_sched_clock(&dispatch);
+        pth_time_set(&running, &dispatch);
+#endif
         pth_time_sub(&running, &snapshot);
         pth_time_add(&g->sched->running, &running);
 
@@ -606,7 +646,7 @@ intern void *pth_scheduler(void *dummy)
         pth_mctx_switch(&g->sched->mctx, &g->current->mctx);
 
         /* update scheduler times */
-        pth_time_set(&snapshot, PTH_TIME_NOW);
+        pth_sched_clock(&snapshot);
         pth_debug3("pth_scheduler: cameback from thread 0x%lx (\"%s\")",
                    (unsigned long)g->current, g->current->name);
 
@@ -614,10 +654,15 @@ intern void *pth_scheduler(void *dummy)
          * Calculate and update the time the previous thread was running
          */
         pth_time_set(&running, &snapshot);
+#if PTH_HAVE_POSIX
         pth_time_sub(&running, &g->current->lastran);
+#else
+        pth_time_sub(&running, &dispatch);
+#endif
         pth_time_add(&g->current->running, &running);
         pth_debug3("pth_scheduler: thread \"%s\" ran %.6f",
                    g->current->name, pth_time_t2d(&running));
+#if PTH_HAVE_POSIX
 
         /*
          * Remove still pending thread-specific signals
@@ -680,12 +725,16 @@ intern void *pth_scheduler(void *dummy)
                 kill(getpid(), SIGSEGV);
             }
         }
+#endif
 
         /*
          * If previous thread is now marked as dead, kick it out
          */
         if (g->current->state == PTH_STATE_DEAD) {
             pth_debug2("pth_scheduler: marking thread \"%s\" as dead", g->current->name);
+#if !PTH_HAVE_POSIX
+            pth_fiber_release(g->current);
+#endif
             if (!g->current->joinable)
                 pth_tcb_free(g->current);
             else {
@@ -756,6 +805,7 @@ intern void *pth_scheduler(void *dummy)
     return NULL;
 }
 
+#if PTH_HAVE_POSIX
 /*
  * Look whether some events already occurred (or failed) and move
  * corresponding threads from waiting queue back to ready queue.
@@ -2605,6 +2655,7 @@ intern void pth_sched_eventmanager_sighandler(int sig)
     pth_sc(write)(g->sigpipe[1], &c, sizeof(char));
     return;
 }
+#endif
 
 
 
@@ -2674,7 +2725,8 @@ int pth_mp_init(int nsched)
         return pth_error(FALSE, EINVAL);
 
     /* implicit initialization of the primary scheduler */
-    pth_implicit_init();
+    if (!pth_initialized && !pth_init())
+        return FALSE;
 
     /* may only be used from the primary scheduler */
     if (pth_gsched_active != &pth_gsched_pri)

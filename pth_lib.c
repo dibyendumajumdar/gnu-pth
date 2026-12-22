@@ -70,11 +70,23 @@ int pth_init(void)
     pth_debug1("pth_init: enter");
 
     /* initialize syscall wrapping */
+#if PTH_HAVE_POSIX
     pth_syscall_init();
+#else
+    if (!pth_fiber_enter()) {
+        pth_initialized = FALSE;
+        return FALSE;
+    }
+#endif
 
     /* initialize the scheduler */
     if (!pth_scheduler_init()) {
+#if PTH_HAVE_POSIX
         pth_shield { pth_syscall_kill(); }
+#else
+        pth_fiber_leave();
+        pth_initialized = FALSE;
+#endif
         return pth_error(FALSE, EAGAIN);
     }
 
@@ -91,6 +103,8 @@ int pth_init(void)
 
     /* spawn the scheduler thread */
     t_attr = pth_attr_new();
+    if (t_attr == NULL)
+        goto fail;
     pth_attr_set(t_attr, PTH_ATTR_PRIO,         PTH_PRIO_MAX);
     pth_attr_set(t_attr, PTH_ATTR_NAME,         "**SCHEDULER**");
     pth_attr_set(t_attr, PTH_ATTR_JOINABLE,     FALSE);
@@ -98,14 +112,8 @@ int pth_init(void)
     pth_attr_set(t_attr, PTH_ATTR_STACK_SIZE,   64*1024);
     pth_attr_set(t_attr, PTH_ATTR_STACK_ADDR,   NULL);
     pth_sched = pth_spawn(t_attr, pth_scheduler, NULL);
-    if (pth_sched == NULL) {
-        pth_shield {
-            pth_attr_destroy(t_attr);
-            pth_scheduler_kill();
-            pth_syscall_kill();
-        }
-        return FALSE;
-    }
+    if (pth_sched == NULL)
+        goto fail;
 
     /* spawn a thread for the main program */
     pth_attr_set(t_attr, PTH_ATTR_PRIO,         PTH_PRIO_STD);
@@ -115,14 +123,8 @@ int pth_init(void)
     pth_attr_set(t_attr, PTH_ATTR_STACK_SIZE,   0 /* special */);
     pth_attr_set(t_attr, PTH_ATTR_STACK_ADDR,   NULL);
     pth_main = pth_spawn(t_attr, (void *(*)(void *))(-1), NULL);
-    if (pth_main == NULL) {
-        pth_shield {
-            pth_attr_destroy(t_attr);
-            pth_scheduler_kill();
-            pth_syscall_kill();
-        }
-        return FALSE;
-    }
+    if (pth_main == NULL)
+        goto fail;
     pth_attr_destroy(t_attr);
 
     /*
@@ -138,6 +140,21 @@ int pth_init(void)
     /* came back, so let's go home... */
     pth_debug1("pth_init: leave");
     return TRUE;
+
+fail:
+    pth_shield {
+        if (t_attr != NULL)
+            pth_attr_destroy(t_attr);
+        pth_scheduler_kill();
+        pth_tcb_free(pth_sched);
+#if PTH_HAVE_POSIX
+        pth_syscall_kill();
+#else
+        pth_fiber_leave();
+#endif
+        pth_initialized = FALSE;
+    }
+    return FALSE;
 }
 
 /* kill the package internals */
@@ -147,13 +164,21 @@ int pth_kill(void)
         return pth_error(FALSE, EINVAL);
     if (pth_current != pth_main)
         return pth_error(FALSE, EPERM);
+#if !PTH_HAVE_POSIX
+    if (!IsThreadAFiber() || GetCurrentFiber() != pth_main->mctx.fiber)
+        return pth_error(FALSE, EPERM);
+#endif
     pth_debug1("pth_kill: enter");
     pth_thread_cleanup(pth_main);
     pth_scheduler_kill();
     pth_initialized = FALSE;
     pth_tcb_free(pth_sched);
     pth_tcb_free(pth_main);
+#if PTH_HAVE_POSIX
     pth_syscall_kill();
+#else
+    pth_fiber_leave();
+#endif
 #ifdef PTH_EX
     __ex_ctx       = __ex_ctx_default;
     __ex_terminate = __ex_terminate_default;
@@ -163,9 +188,9 @@ int pth_kill(void)
 }
 
 /* scheduler control/query */
-long pth_ctrl(unsigned long query, ...)
+pth_ctrl_t pth_ctrl(unsigned long query, ...)
 {
-    long rc;
+    pth_ctrl_t rc;
     va_list ap;
 
     rc = 0;
@@ -194,7 +219,7 @@ long pth_ctrl(unsigned long query, ...)
     }
     else if (query & PTH_CTRL_GETNAME) {
         pth_t t = va_arg(ap, pth_t);
-        rc = (long)t->name;
+        rc = (pth_ctrl_t)t->name;
     }
     else if (query & PTH_CTRL_DUMPSTATE) {
         FILE *fp = va_arg(ap, FILE *);
@@ -246,6 +271,12 @@ static pth_t pth_spawn_common(pth_attr_t attr, void *(*func)(void *), void *arg)
     /* allocate a new thread control block */
     stacksize = (attr == PTH_ATTR_DEFAULT ? 64*1024 : attr->a_stacksize);
     stackaddr = (attr == PTH_ATTR_DEFAULT ? NULL    : attr->a_stackaddr);
+#if !PTH_HAVE_POSIX
+    if (stackaddr != NULL || (func != NULL && stacksize == 0))
+        return pth_error(NULL, EINVAL);
+    if (stacksize && stacksize < 65536)
+        stacksize = 65536;
+#endif
     if ((t = pth_tcb_alloc(stacksize, stackaddr)) == NULL)
         return pth_error((pth_t)NULL, errno);
 
@@ -264,9 +295,15 @@ static pth_t pth_spawn_common(pth_attr_t attr, void *(*func)(void *), void *arg)
         t->joinable    = pth_current->joinable;
         t->cancelstate = pth_current->cancelstate;
         t->dispatches  = 0;
+#if PTH_HAVE_POSIX
         pth_snprintf(t->name, PTH_TCB_NAMELEN, "%s.child@%d=0x%lx",
                      pth_current->name, (unsigned int)time(NULL),
                      (unsigned long)pth_current);
+#else
+        pth_snprintf(t->name, PTH_TCB_NAMELEN, "%s.child@%d=%p",
+                     pth_current->name, (unsigned int)time(NULL),
+                     (void *)pth_current);
+#endif
     }
     else {
         /* defaults */
@@ -287,9 +324,11 @@ static pth_t pth_spawn_common(pth_attr_t attr, void *(*func)(void *), void *arg)
     /* initialize events */
     t->events = NULL;
 
+#if PTH_HAVE_POSIX
     /* clear raised signals */
     sigemptyset(&t->sigpending);
     t->sigpendcnt = 0;
+#endif
 
     /* remember the start routine and arguments for our trampoline */
     t->start_func = func;
@@ -315,6 +354,12 @@ static pth_t pth_spawn_common(pth_attr_t attr, void *(*func)(void *), void *arg)
 #endif
 
     /* initialize the machine context of this new thread */
+#if !PTH_HAVE_POSIX
+    if (!pth_fiber_create(&t->mctx, pth_spawn_trampoline, t->stacksize)) {
+        pth_tcb_free(t);
+        return pth_error(NULL, ENOMEM);
+    }
+#else
     if (t->stacksize > 0) { /* the "main thread" (indicated by == 0) is special! */
         if (!pth_mctx_set(&t->mctx, pth_spawn_trampoline,
                           t->stack, ((char *)t->stack+t->stacksize))) {
@@ -323,6 +368,7 @@ static pth_t pth_spawn_common(pth_attr_t attr, void *(*func)(void *), void *arg)
         }
     }
 
+#endif
     pth_debug1("pth_spawn: leave");
 
     /* the returned thread id is just the pointer
@@ -381,6 +427,7 @@ pth_t pth_self(void)
     return pth_current;
 }
 
+#if PTH_HAVE_POSIX
 /* record a per-thread raised signal on the thread's home scheduler; runs
    either directly (same-scheduler pth_raise) or from the home scheduler's
    inbox drain for a cross-scheduler request. The event manager promotes a
@@ -433,6 +480,7 @@ int pth_raise(pth_t t, int sig)
     }
 }
 
+#endif
 /* check whether a thread exists */
 intern int pth_thread_exists(pth_t t)
 {
@@ -544,7 +592,7 @@ void pth_exit(void *value)
          * [double-casted to avoid warnings because of size]
          */
         pth_kill();
-        exit((int)((long)value));
+        exit((int)(intptr_t)value);
     }
 
     /* NOTREACHED */
@@ -763,6 +811,7 @@ intern void pth_favor_local(pth_t t)
         pth_pqueue_favorite(q, t);
     return;
 }
+#if PTH_HAVE_POSIX
 
 /* switch a filedescriptor's I/O mode */
 int pth_fdmode(int fd, int newmode)
@@ -787,10 +836,14 @@ int pth_fdmode(int fd, int newmode)
     /* return old mode */
     return oldmode;
 }
+#endif
 
 /* wait for specific amount of time */
 int pth_nap(pth_time_t naptime)
 {
+#if !PTH_HAVE_POSIX
+    return pth_fiber_nap(naptime);
+#else
     pth_time_t until;
     pth_event_t ev;
     static pth_key_t ev_key = PTH_KEY_INIT;
@@ -802,6 +855,7 @@ int pth_nap(pth_time_t naptime)
     ev = pth_event(PTH_EVENT_TIME|PTH_MODE_STATIC, &ev_key, until);
     pth_wait(ev);
     return TRUE;
+#endif
 }
 
 /* runs a constructor once */

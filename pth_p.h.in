@@ -27,21 +27,31 @@
 #define _PTH_P_H_
 
 /* mandatory system headers */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
 #include <setjmp.h>
 #include <signal.h>
+#if !defined(_WIN32) || defined(__CYGWIN__)
 #include <unistd.h>
+#endif
 #include <fcntl.h>
 #include <errno.h>
 #include <ctype.h>
 #include <sys/types.h>
+#if !defined(_WIN32) || defined(__CYGWIN__)
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
+#else
+#include <winsock2.h>
+#include <windows.h>
+#define pth_snprintf snprintf
+#define pth_vsnprintf vsnprintf
+#endif
 #include <time.h>
 
 /* library version */
@@ -94,6 +104,7 @@
 #endif
 
 /* non-blocking flags */
+#if PTH_HAVE_POSIX
 #ifdef  O_NONBLOCK
 #define O_NONBLOCKING O_NONBLOCK
 #else
@@ -108,6 +119,7 @@
 #endif
 #endif
 
+#endif
 /* fallback definition for fdset_t size */
 #if !defined(FD_SETSIZE)
 #define FD_SETSIZE 1024

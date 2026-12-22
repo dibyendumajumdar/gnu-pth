@@ -1,4 +1,5 @@
 /* stress test for the waiter-queue based pth sync primitives */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,7 +76,7 @@ static pth_barrier_t bar;
 static long barhits[BARN];
 static void *bar_worker(void *arg)
 {
-    long id = (long)arg;
+    long id = (long)(intptr_t)arg;
     int i;
     for (i = 0; i < BARCYCLES; i++) {
         pth_barrier_reach(&bar);
@@ -159,7 +160,7 @@ int main(int argc, char *argv[])
     /* 3: barrier cycles */
     pth_barrier_init(&bar, BARN);
     for (i = 0; i < BARN; i++)
-        tid[i] = pth_spawn(attr, bar_worker, (void *)(long)i);
+        tid[i] = pth_spawn(attr, bar_worker, (void *)(intptr_t)i);
     for (i = 0; i < BARN; i++)
         pth_join(tid[i], NULL);
     rc = 0;

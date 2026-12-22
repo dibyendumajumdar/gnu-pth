@@ -41,6 +41,7 @@
     /* essential headers */
 #define PTH_HAVE_POSIX @PTH_HAVE_POSIX@
 #if !PTH_HAVE_POSIX
+#include <stdint.h>
 #include <stddef.h>
 #include <time.h>
 #include <winsock2.h>     /* struct timeval */
@@ -446,7 +447,12 @@ typedef void *Sfdisc_t;
     /* global functions */
 extern int            pth_init(void);
 extern int            pth_kill(void);
-extern long           pth_ctrl(unsigned long, ...);
+#if PTH_HAVE_POSIX
+typedef long pth_ctrl_t;
+#else
+typedef intptr_t pth_ctrl_t; /* GETNAME returns a pointer on LLP64 */
+#endif
+extern pth_ctrl_t     pth_ctrl(unsigned long, ...);
 extern long           pth_version(void);
 
     /* thread attribute functions */

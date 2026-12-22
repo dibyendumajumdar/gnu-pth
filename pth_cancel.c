@@ -89,6 +89,9 @@ intern int pth_cancel_local(pth_t thread)
         /* execute cleanups (these deregister the thread from any sync
            primitive wait queue it was parked on) */
         pth_thread_cleanup(thread);
+#if !PTH_HAVE_POSIX
+        pth_fiber_release(thread);
+#endif
 
         /* and now either kick it out or move it to dead queue */
         if (!thread->joinable) {

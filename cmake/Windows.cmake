@@ -1,4 +1,4 @@
-# Phase 1 only. No scheduler or installable Windows library yet.
+# Native x64 backend
 if(NOT MSVC OR NOT CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
     message(FATAL_ERROR "Native Windows builds require MSVC targeting x64")
 endif()
@@ -61,6 +61,10 @@ if(PTH_MP)
     endif()
 endif()
 
+if(PTH_MP)
+    message(FATAL_ERROR "Windows workers are pending. Configure with -DPTH_MP=OFF")
+endif()
+set(HAVE_STRUCT_TIMESPEC 1)
 set(PTH_MCTX_MTH fiber)
 set(PTH_MCTX_DSP fiber)
 set(PTH_MCTX_STK fiber)
@@ -74,6 +78,12 @@ configure_file(cmake/pth_acdef.h.cmake.in "${GEN}/pth_acdef.h" @ONLY)
 configure_file(pth_acmac.h.in "${GEN}/pth_acmac.h" @ONLY)
 configure_file(pth.h.in "${GEN}/pth.h" @ONLY)
 
+set(win_sources
+    pth_debug.c pth_errno.c pth_ring.c pth_win32.c pth_clean.c pth_time.c
+    pth_tcb.c pth_util.c pth_pqueue.c pth_event.c pth_sched.c pth_data.c
+    pth_msg.c pth_cancel.c pth_sync.c pth_attr.c pth_lib.c)
+set(_hsrc_paths ${win_sources})
+list(TRANSFORM _hsrc_paths PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 set(generator "${CMAKE_CURRENT_SOURCE_DIR}/cmake/scpp.py")
 add_custom_command(OUTPUT "${GEN}/pth_p.h"
@@ -82,11 +92,25 @@ add_custom_command(OUTPUT "${GEN}/pth_p.h"
     DEPENDS "${generator}" pth_p.h.in pth_atomic.h ${_hsrc_paths}
     VERBATIM)
 add_custom_target(pth_p_h ALL DEPENDS "${GEN}/pth_p.h")
-message(STATUS "Windows Phase 1: headers only, no Pth runtime")
+add_library(pth STATIC ${win_sources} pth_vers.c)
+add_dependencies(pth pth_p_h)
+target_include_directories(pth PUBLIC "${GEN}" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(pth PRIVATE _CRT_SECURE_NO_WARNINGS)
+if(PTH_COND_LEGACY_YIELD)
+    target_compile_definitions(pth PRIVATE PTH_COND_LEGACY_YIELD)
+endif()
+
 if(PTH_BUILD_TESTS)
     enable_testing()
     add_executable(test_windows_header test_windows_header.c)
     target_include_directories(test_windows_header PRIVATE "${GEN}")
     add_dependencies(test_windows_header pth_p_h)
     add_test(NAME test_windows_header COMMAND test_windows_header)
+    foreach(test test_windows_fiber test_std test_sync test_mutexfair)
+        add_executable(${test} ${test}.c)
+        target_link_libraries(${test} PRIVATE pth)
+        add_test(NAME ${test} COMMAND ${test})
+        set_tests_properties(${test} PROPERTIES TIMEOUT 30)
+    endforeach()
+    target_link_libraries(test_windows_fiber PRIVATE psapi)
 endif()

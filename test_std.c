@@ -31,7 +31,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <errno.h>
-#include <unistd.h>
+#include <stdint.h>
 
 #include "pth.h"
 
@@ -46,13 +46,13 @@ static void *t1_func(void *arg)
     int i;
     long val;
 
-    val = (long)arg;
+    val = (long)(intptr_t)arg;
     FAILED_IF(val != 123)
     for (i = 0; i < 100; i++) {
         val += 10;
         pth_yield(NULL);
     }
-    return (void *)val;
+    return (void *)(intptr_t)val;
 }
 
 static void *t2_func(void *arg)
@@ -62,16 +62,16 @@ static void *t2_func(void *arg)
     void *rval;
     int rc;
 
-    val = (long)arg;
+    val = (long)(intptr_t)arg;
     if (val < 9) {
         val++;
         fprintf(stderr, "Spawning thread %ld\n", val);
-        tid = pth_spawn(PTH_ATTR_DEFAULT, t2_func, (void *)(val));
+        tid = pth_spawn(PTH_ATTR_DEFAULT, t2_func, (void *)(intptr_t)val);
         FAILED_IF(tid == NULL)
         rc = pth_join(tid, &rval);
         fprintf(stderr, "Joined thread %ld\n", val);
         FAILED_IF(rc == FALSE)
-        rval = (void *)((long)arg * (long)rval);
+        rval = (void *)(intptr_t)((long)(intptr_t)arg * (long)(intptr_t)rval);
     }
     else
         rval = arg;

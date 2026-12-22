@@ -1,26 +1,42 @@
 # Native Windows port of GNU Pth
 
-**Status:** Phase 1 generates headers and tests the public API declarations.
-The Windows runtime and library target are still pending.
+**Status:** Phase 2 builds a native static library with one cooperative
+scheduler. M:N workers and socket readiness are pending. Blocking native
+calls stall the scheduler.
 
-### Building the Windows header test
+### Building and testing on Windows
 
 Use Visual Studio 2026 x64, CMake 4.2 or newer for its generator, and
 Python 3.8 or newer for private header generation. No Git Bash is needed.
 From the project root in PowerShell run
 
 ```powershell
-cmake -S . -B build-win -G "Visual Studio 18 2026" -A x64
+cmake -S . -B build-win -G "Visual Studio 18 2026" -A x64 -DPTH_MP=OFF
 cmake --build build-win --config Debug
 ctest --test-dir build-win -C Debug --output-on-failure
 ```
 
 Repeat the build and test commands with Release for the optimized build.
-The default M:N configuration probes C11 threads and MSVC experimental
-C11 atomics separately. Use `-DPTH_MP=OFF` to skip both checks.
-The generated public header exposes `PTH_HAVE_POSIX` as 0 on Windows
-and 1 on Unix. Private declarations still contain Unix implementation
-details that will be isolated as the runtime is ported.
+Windows defaults to `PTH_MP=OFF`. Specify it explicitly for cached Phase 1
+builds. Unix defaults are unchanged.
+
+### Current Windows behavior
+
+- Call `pth_init` and `pth_kill` from the same ordinary Windows thread.
+  Initialization rejects a host already running as a fiber with `EPERM`.
+- The scheduler and green threads use Win32 fibers with floating-point
+  context switching. Stack sizes are reserve requests with a 64 KiB
+  minimum and 16 KiB initial commit request. Windows rounds these sizes.
+  A non-null `PTH_ATTR_STACK_ADDR` fails with `ENOSYS`.
+- Relative naps and execution accounting use QueryPerformanceCounter.
+  Absolute timer events use Unix wall time in Winsock's `timeval`.
+  Its signed 32-bit seconds field limits dates to January 2038.
+- `PTH_HAVE_POSIX` is 0. FD, select and signal events fail with `ENOSYS`.
+  `pth_ctrl_t` is pointer-sized on Windows for `PTH_CTRL_GETNAME` and
+  remains `long` on Unix.
+- `test_windows_fiber` exercises host conversion, cancellation, timer waits,
+  repeated startup and shutdown, and reports process private bytes before
+  spawning 256 fibers, while parked, and after exit before join.
 
 This document complements [MULTISCHED-DESIGN.md](MULTISCHED-DESIGN.md).
 

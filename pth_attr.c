@@ -216,6 +216,10 @@ intern int pth_attr_ctrl(int cmd, pth_attr_t a, int op, va_list ap)
                 if (a->a_tid != NULL)
                     return pth_error(FALSE, EPERM);
                 src = &val; val = va_arg(ap, char *);
+#if !PTH_HAVE_POSIX
+                if (val != NULL)
+                    return pth_error(FALSE, ENOSYS);
+#endif
                 dst = &a->a_stackaddr;
             }
             else {

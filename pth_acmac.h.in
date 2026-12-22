@@ -37,6 +37,9 @@
 #define PTH_MCTX_DSP(which)  (PTH_MCTX_DSP_use == (PTH_MCTX_DSP_##which))
 #define PTH_MCTX_STK(which)  (PTH_MCTX_STK_use == (PTH_MCTX_STK_##which))
 /* methods retained: mcsc = ucontext (Linux/FreeBSD), bctx = Boost.Context */
+#define PTH_MCTX_MTH_fiber   4
+#define PTH_MCTX_DSP_fiber   4
+#define PTH_MCTX_STK_fiber   4
 #define PTH_MCTX_MTH_mcsc    1
 #define PTH_MCTX_MTH_bctx    3
 #define PTH_MCTX_DSP_sc      1

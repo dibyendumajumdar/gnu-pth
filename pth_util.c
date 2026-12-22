@@ -48,6 +48,7 @@ void pth_spin_yield(void)
         ((a) > (b) ? (b) : (a))
 #endif
 
+#if PTH_HAVE_POSIX
 /* delete a pending signal */
 static void pth_util_sigdelete_sighandler(int _sig)
 {
@@ -89,6 +90,7 @@ intern int pth_util_sigdelete(int sig)
     return TRUE;
 }
 
+#endif
 /* copy a string like strncpy() but always null-terminate */
 intern char *pth_util_cpystrn(char *dst, const char *src, size_t dst_size)
 {
@@ -106,6 +108,7 @@ intern char *pth_util_cpystrn(char *dst, const char *src, size_t dst_size)
     return d;
 }
 
+#if PTH_HAVE_POSIX
 /* check whether a file-descriptor is valid */
 intern int pth_util_fd_valid(int fd)
 {
@@ -203,3 +206,4 @@ intern int pth_util_fds_select(int nfd,
     return n;
 }
 
+#endif
