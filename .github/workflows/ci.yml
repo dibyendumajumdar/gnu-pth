@@ -15,15 +15,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # windows-2022 has Visual Studio 2022 on a Windows 10 generation kernel.
+  # windows-latest has the newest Visual Studio on the Windows 11 generation
+  # kernel. Neither generator is named, so each image uses its own default.
   windows:
-    runs-on: windows-latest
+    name: ${{ matrix.os }} (MP ${{ matrix.mp }}, ${{ matrix.config }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [windows-2022, windows-latest]
         mp: ["ON", "OFF"]
         config: [Debug, Release]
     steps:
       - uses: actions/checkout@v4
+      - name: Record the toolchain
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version
+          & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property catalog_productDisplayVersion
+          cmake --version
       - run: cmake -S . -B build -A x64 -DPTH_MP=${{ matrix.mp }} -DPTH_BUILD_BENCHMARKS=ON
       - run: cmake --build build --config ${{ matrix.config }} --parallel 4
       - run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure --timeout 90
@@ -31,16 +42,21 @@ jobs:
       - run: cpack --config build/CPackConfig.cmake -C ${{ matrix.config }} -B packages
       - uses: actions/upload-artifact@v4
         with:
-          name: win64-${{ matrix.config }}-mp-${{ matrix.mp }}
+          name: ${{ matrix.os }}-${{ matrix.config }}-mp-${{ matrix.mp }}
           path: packages/*.zip
           if-no-files-found: error
 
+  # Every ZIP is consumed on a fresh windows-latest runner, including those
+  # built with the older toolchain. A library from an older MSVC may be
+  # linked by a newer one; the reverse is unsupported.
   windows-consumer:
+    name: consume ${{ matrix.os }} ZIP (MP ${{ matrix.mp }}, ${{ matrix.config }})
     needs: windows
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
+        os: [windows-2022, windows-latest]
         mp: ["ON", "OFF"]
         config: [Debug, Release]
     steps:
@@ -50,7 +66,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
-          name: win64-${{ matrix.config }}-mp-${{ matrix.mp }}
+          name: ${{ matrix.os }}-${{ matrix.config }}-mp-${{ matrix.mp }}
           path: packages
       - shell: pwsh
         run: |

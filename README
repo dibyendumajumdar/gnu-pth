@@ -38,8 +38,14 @@
      required on macOS/Apple Silicon where ucontext(3) is unusable.
   o  Documented SMP memory model built on acquire/release atomics and
      validated under ThreadSanitizer.
-  o  Modern CMake build with continuous integration on Linux, FreeBSD and
-     macOS; the classic autoconf/libtool build has been removed.
+  o  Modern CMake build with continuous integration on Linux, FreeBSD,
+     macOS and Windows; the classic autoconf/libtool build has been
+     removed.
+  o  Native Windows x64 port: Win32 fibers, M:N scheduling on C11
+     threads and cooperative TCP and UDP sockets through wepoll. There
+     are no POSIX file descriptors, signals, fork or pthread emulation
+     on Windows, and timed waits follow the 15.6 ms system timer. See
+     INSTALL to build it and WINDOWS-DESIGN.md for its behavior.
   o  Platform scope narrowed to current targets (below); the legacy
      setjmp/sigaltstack machine-context "dispatch zoo" for long-dead
      platforms has been removed.
@@ -47,7 +53,8 @@
   SUPPORTED PLATFORMS
 
   CPU:  x86_64 (Intel/AMD 64-bit) and arm64 / aarch64.
-  OS:   Linux, FreeBSD, macOS, Windows (partial)
+  OS:   Linux, FreeBSD, macOS, and native Windows 10 or newer (x64
+        only, MSVC, static library; see INSTALL).
 
   Machine-context method:
     o  mcsc  -  ucontext(3); default on Linux and FreeBSD.

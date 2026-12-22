@@ -117,10 +117,12 @@
   Native Windows x64
   ------------------
 
-  Use Visual Studio 2026 with C++ desktop tools and a Windows SDK,
-  CMake 4.2+ and Python 3.8+. From PowerShell run
+  Requires Windows 10 or newer on x64, Visual Studio 2022 17.8 or
+  newer (or Visual Studio 2026) with C++ desktop tools and a Windows
+  SDK, CMake 3.19+ (4.2+ for the Visual Studio 2026 generator) and
+  Python 3.8+. The result is a static library. From PowerShell run
 
-    cmake -S . -B build-win -G "Visual Studio 18 2026" -A x64 -DPTH_MP=ON
+    cmake -S . -B build-win -A x64 -DPTH_MP=ON
     cmake --build build-win --config Release
     ctest --test-dir build-win -C Release --output-on-failure
     cmake --install build-win --config Release --prefix "$PWD/stage"

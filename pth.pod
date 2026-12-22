@@ -1775,6 +1775,15 @@ Winsock dependency and the C<PTH_MP> definition when enabled.
  POSIX file and pipe I/O       Unavailable
  fork and POSIX signals        Unavailable
 
+The port requires Windows 10 or newer on x64 and is built as a static
+library with MSVC from Visual Studio 2022 17.8 or newer.
+
+Timed waits end on a system timer tick, which is 15.6 milliseconds
+unless some program has requested a finer interval. A pth_nap(3) of one
+millisecond therefore usually lasts about 16. Pth does not change the
+timer interval. An application that needs finer timers calls
+C<timeBeginPeriod(1)> itself.
+
 A blocking native call stalls all green threads on the calling scheduler.
 Initialize and shut down Pth on the same ordinary Windows thread.
 Join workers' green threads before calling C<pth_mp_shutdown> and C<pth_kill>.

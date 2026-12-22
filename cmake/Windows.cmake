@@ -28,6 +28,20 @@ check_c_source_compiles([=[
 if(NOT PTH_HAVE_FIBERS)
     message(FATAL_ERROR "Win32 fiber APIs required")
 endif()
+set(CMAKE_REQUIRED_LIBRARIES synchronization)
+check_c_source_compiles([=[
+    #include <windows.h>
+    int main(void) {
+        volatile LONG word = 0;
+        LONG held = 1;
+        WakeByAddressSingle((void *)&word);
+        return !WaitOnAddress(&word, &held, sizeof(held), 0);
+    }
+]=] PTH_HAVE_WAIT_ON_ADDRESS)
+unset(CMAKE_REQUIRED_LIBRARIES)
+if(NOT PTH_HAVE_WAIT_ON_ADDRESS)
+    message(FATAL_ERROR "WaitOnAddress required: use a Windows 8 or newer SDK")
+endif()
 if(PTH_MP)
     check_c_source_compiles([=[
         #include <threads.h>
@@ -40,7 +54,7 @@ if(PTH_MP)
         }
     ]=] PTH_HAVE_C11_THREADS)
     if(NOT PTH_HAVE_C11_THREADS)
-        message(FATAL_ERROR "PTH_MP requires C11 threads on Windows")
+        message(FATAL_ERROR "PTH_MP requires C11 <threads.h>: use Visual Studio 2022 17.8 or newer, or configure with -DPTH_MP=OFF")
     endif()
     check_c_source_compiles([=[
         #include <windows.h>

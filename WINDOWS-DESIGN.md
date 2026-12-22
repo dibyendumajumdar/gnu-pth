@@ -1,14 +1,35 @@
 # Native Windows port of GNU Pth
 
-**Status:** Phase 6 packages native M:N scheduling and cooperative TCP
-and UDP I/O through vendored wepoll. A blocking native call stalls every
-green thread on its scheduler.
+**Status:** The port packages native M:N scheduling and cooperative TCP
+and UDP I/O through vendored wepoll. The follow-up phases in section 7
+are complete. A blocking native call stalls every green thread on its
+scheduler.
+
+### Requirements
+
+| | Supported |
+|---|---|
+| Processor | x64 only. ARM64 and 32-bit builds are rejected at configure time. |
+| Windows | Windows 10 or Windows Server 2016 and newer. |
+| Compiler | MSVC from Visual Studio 2022 17.8 or newer, or Visual Studio 2026. `PTH_MP=ON` needs C11 `<threads.h>`, which arrived in 17.8. |
+| CMake | 3.19 or newer. The Visual Studio 2026 generator needs 4.2. |
+| Python | 3.8 or newer, at build time only. |
+| Library form | Static library. `BUILD_SHARED_LIBS` is rejected. |
+
+The library links `ws2_32` and `synchronization`, both part of the
+Windows SDK. The exported `pth::pth` target names them.
+
+CI builds and tests on two hosted images: `windows-2022` (Windows
+Server 2022, Visual Studio 2022) and `windows-latest` (Windows Server
+2025, which shares the Windows 11 24H2 kernel, with the newest Visual
+Studio). GitHub hosts no x64 Windows 11 client image, so Windows 11
+itself is covered only through that shared kernel. Development and the
+measurements in this document used Windows 10 build 19045 with Visual
+Studio 2026.
 
 ### Building and testing on Windows
 
-Use Visual Studio 2026 x64, CMake 4.2 or newer for its generator, and
-Python 3.8 or newer for private header generation. No Git Bash is needed.
-From the project root in PowerShell run
+No Git Bash is needed. From the project root in PowerShell run
 
 ```powershell
 cmake -S . -B build-win -G "Visual Studio 18 2026" -A x64 -DPTH_MP=ON
@@ -16,7 +37,9 @@ cmake --build build-win --config Debug
 ctest --test-dir build-win -C Debug --output-on-failure
 ```
 
-Repeat the build and test commands with Release for the optimized build.
+Leave out `-G` to use the newest installed Visual Studio, or name
+`"Visual Studio 17 2022"`. Repeat the build and test commands with
+Release for the optimized build.
 New builds default to `PTH_MP=ON`. Set it explicitly when reusing a Phase 2
 build directory. Use `-DPTH_MP=OFF` for a single-scheduler build. Unix
 defaults are unchanged.
@@ -47,9 +70,10 @@ Create ZIPs in separate configuration directories because their names
 include the scheduler mode only. The archive includes the vendored wepoll
 code in the static library and both projects' license notices.
 
-CI builds both modes in Debug and Release, repeats the socket, lifecycle
-and applicable worker tests three times, then builds the example against
-each extracted ZIP on a separate Windows runner. Only the test library
+CI builds both modes in Debug and Release on both hosted images, repeats
+the socket, lifecycle and applicable worker tests three times, then
+builds the example against each extracted ZIP on a separate
+`windows-latest` runner. Only the test library
 contains failure injection hooks. The lifecycle test forces failed fiber,
 poller, wake socket and worker setup, checks recovery and reports handle
 and private byte counts across 32 cycles after warmup.
@@ -99,7 +123,8 @@ They predate Phase 10, which changed the contended figures. See
 - Windows Interlocked operations protect the inbox and lock words without
   requiring experimental compiler flags. Each scheduler owns a wepoll
   instance. M:N builds register a verified TCP loopback pair per scheduler
-  before publishing it. Producers send after posting. Consumers drain
+  before publishing it. Producers post, then send a byte only if the
+  target scheduler has declared it is about to block. Consumers drain
   notification bytes and recheck the inbox and message ports. A full
   buffer leaves earlier bytes outstanding. A one-second watchdog bounds
   long M:N waits. Shutdown keeps notification sockets alive until all
@@ -110,6 +135,9 @@ They predate Phase 10, which changed the contended figures. See
   minimum and 16 KiB initial commit request. Windows rounds these sizes.
   A non-null `PTH_ATTR_STACK_ADDR` fails with `ENOSYS`.
 - Relative naps and execution accounting use QueryPerformanceCounter.
+  Timed waits end on a system timer tick, 15.6 ms by default. Pth does
+  not call `timeBeginPeriod`. An application that needs finer timers
+  calls `timeBeginPeriod(1)` itself.
   Absolute timer events use Unix wall time in Winsock's `timeval`.
   Its signed 32-bit seconds field limits dates to January 2038.
 - `PTH_HAVE_POSIX` is 0. Select and signal events fail with `ENOSYS`.
@@ -494,7 +522,7 @@ the first release.
 | 8 | Audit cross-scheduler wakeup lifetimes and cancellation races | Done |
 | 9 | Test socket scaling, resource exhaustion and endurance | Done |
 | 10 | Measure contention, timer granularity and wake latency | Done |
-| 11 | Verify compatibility, hosted CI and release documentation | Medium |
+| 11 | Verify compatibility, hosted CI and release documentation | Done |
 
 ## 7. Follow-up status
 
@@ -788,6 +816,55 @@ tests in Debug and Release. Ten wakeup and
 synchronization tests five times each in Release. WSL 20/20 epoll
 tests; only the two benchmarks changed there, so the sanitizers were
 not rerun.
+
+### Phase 11: compatibility, hosted CI and release documentation
+
+**Hosted CI before this phase.** The run for the Phase 9 commit
+(`dc2b6c1`) passed all eight Windows jobs on `windows-latest`: both
+scheduler modes in Debug and Release, and the example built against
+each of the four ZIPs on a fresh runner. Linux and FreeBSD passed. The
+same eight Windows jobs passed for the Phase 10 commit (`b66e6a3`). The
+Phase 9 run as a whole was reported failed because GitHub never
+assigned runners to the three macOS jobs. That is a hosting capacity problem,
+unrelated to the code.
+
+`windows-latest` now carries Visual Studio 2026, so those runs did not
+exercise Visual Studio 2022, and no machine used for development has
+it installed.
+
+**CI matrix.** The Windows job now runs on `windows-2022` and
+`windows-latest`, giving eight build jobs: two images, two scheduler
+modes, two configurations. Each job prints the Windows version, the
+Visual Studio version and the CMake version, so the log records what
+was tested. `windows-2022` supplies Visual Studio 2022 17.14 and CMake
+3.31, the oldest toolchain the port claims. All eight ZIPs are then
+consumed on fresh `windows-latest` runners. A static library built by
+an older MSVC may be linked by a newer one, so this also checks that a
+Visual Studio 2022 package works from Visual Studio 2026. The reverse
+is unsupported by Microsoft and is not tested.
+
+**Configure-time checks.** A build with a compiler that lacks
+`<threads.h>` now fails with a message naming Visual Studio 2022 17.8
+and `-DPTH_MP=OFF`. Configuration also checks that `WaitOnAddress`
+links, which Phase 10 made a requirement.
+
+**Documentation.** The requirements table at the top of this file is
+new. `README`, `INSTALL` and `pth.pod` state the supported Windows
+versions and toolchains, and `pth.pod` documents the timer granularity
+found in Phase 10. `pth.3` is generated from `pth.pod` with `pod2man`
+and was not regenerated.
+
+**Verified locally** with Visual Studio 2026 and CMake 4.4, using the
+commands from the CI job: for each scheduler mode and each of Debug
+and Release, configure with benchmarks, build, run CTest (20/20 with
+`PTH_MP=ON`, 8/8 with `OFF`), create the ZIP, extract it, and build and
+run the example against the extracted package.
+
+**Not verified.** The `windows-2022` jobs have not run yet; they run
+when this change is pushed. If Visual Studio 2022 rejects something,
+that run is where it will show. Windows 11 client editions and
+Windows versions older than build 19045 were not tested on real
+installations.
 
 ## References
 
