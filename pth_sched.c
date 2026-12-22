@@ -117,6 +117,7 @@ struct pth_gsched_st {
 #ifdef PTH_MP
     thrd_t osthread;
     pth_atomic_t stop_requested; /* allocation-free shutdown notification */
+    pth_atomic_t sleeping;       /* about to block: producers must notify  */
 #endif
 #endif
     pth_atomic_t boot_done;    /* bootstrap finished flag                */
@@ -251,6 +252,9 @@ intern int pth_scheduler_init(void)
 
     /* initialize MP control state */
     g->stop = FALSE;
+#if !PTH_HAVE_POSIX && defined(PTH_MP)
+    pth_atomic_store(&g->sleeping, 0);
+#endif
 
     return TRUE;
 }

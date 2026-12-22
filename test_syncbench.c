@@ -13,11 +13,29 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
-#include <sys/time.h>
 
 #include "pth.h"
-#include "test_common.h"
+
+#ifdef _WIN32
+#include <windows.h>
+static double now(void)
+{
+    LARGE_INTEGER t, f;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart / (double)f.QuadPart;
+}
+#else
+#include <time.h>
+static double now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+#endif
 
 #ifndef SB_ITERS
 #define SB_ITERS 100000          /* per worker; total hand-offs = 2*SB_ITERS */
@@ -30,7 +48,7 @@ static long        iters;
 
 static void *worker(void *arg)
 {
-    long id = (long)arg;
+    long id = (long)(intptr_t)arg;
     long i;
     for (i = 0; i < iters; i++) {
         pth_mutex_acquire(&m, FALSE, NULL);
@@ -47,23 +65,20 @@ static double run(int sched_a, int sched_b)
 {
     pth_t a, b;
     pth_attr_t attr;
-    struct timeval t0, t1;
     double secs;
 
     turn = 0;
     attr = pth_attr_new();
     pth_attr_set(attr, PTH_ATTR_JOINABLE, TRUE);
 
-    gettimeofday(&t0, NULL);
-    a = pth_spawn_on(sched_a, attr, worker, (void *)0L);
-    b = pth_spawn_on(sched_b, attr, worker, (void *)1L);
+    secs = now();
+    a = pth_spawn_on(sched_a, attr, worker, (void *)(intptr_t)0);
+    b = pth_spawn_on(sched_b, attr, worker, (void *)(intptr_t)1);
     if (a == NULL || b == NULL) { perror("pth_spawn_on"); exit(1); }
     pth_join(a, NULL);
     pth_join(b, NULL);
-    gettimeofday(&t1, NULL);
+    secs = now() - secs;
     pth_attr_destroy(attr);
-
-    secs = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_usec - t0.tv_usec) / 1e6;
     return secs;
 }
 

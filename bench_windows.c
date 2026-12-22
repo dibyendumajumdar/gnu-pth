@@ -4,6 +4,7 @@
 #include <psapi.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "wepoll/wepoll.h"
 
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "line %d: %s failed\n", __LINE__, #expr); exit(1); \
@@ -108,6 +109,157 @@ static int compare(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+static void percentiles(const char *name, double *us)
+{
+    qsort(us, samples, sizeof(double), compare);
+    printf("%s p50=%.1f p95=%.1f p99=%.1f\n", name, us[samples/2-1],
+           us[samples*95/100-1], us[samples*99/100-1]);
+}
+
+/* Requested against actual duration. Waits shorter than the system timer
+   interval are rounded up to it. */
+NTSYSAPI LONG NTAPI NtQueryTimerResolution(ULONG *coarsest, ULONG *finest, ULONG *current);
+
+static void timers(void)
+{
+    static const long naps[] = {100, 1000, 2000, 5000, 20000};
+    ULONG coarsest, finest, current;
+    CHECK(NtQueryTimerResolution(&coarsest, &finest, &current) == 0);
+    printf("timer_interval_us current=%.1f finest=%.1f coarsest=%.1f\n",
+           current / 10.0, finest / 10.0, coarsest / 10.0);
+    for (int kind = 0; kind <= (int)(sizeof(naps) / sizeof(*naps)); ++kind) {
+        double sum = 0, low = 1e9, high = 0;
+        long us = kind ? naps[kind - 1] : 1000;
+        for (int i = 0; i < 50; ++i) {
+            LONGLONG start = ticks();
+            if (kind)
+                CHECK(pth_nap(pth_time(0, us)));
+            else
+                Sleep(1);
+            double took = seconds(start) * 1e6;
+            sum += took;
+            low = took < low ? took : low;
+            high = took > high ? took : high;
+        }
+        printf("%s requested_us=%ld actual_us mean=%.0f min=%.0f max=%.0f\n",
+               kind ? "pth_nap" : "Sleep", us, sum / 50, low, high);
+    }
+}
+
+/* Raw cost of waking an idle OS thread, outside Pth, by three mechanisms.
+   The differences attribute the remote wake latency to its parts. */
+enum { BY_EVENT, BY_RECV, BY_EPOLL };
+struct probe {
+    int kind;
+    HANDLE event, done, port;
+    SOCKET reader, writer;
+    LONGLONG woke;
+};
+
+static DWORD WINAPI probe_thread(void *arg)
+{
+    struct probe *p = arg;
+    char byte;
+    for (int i = 0; i < samples; ++i) {
+        if (p->kind == BY_EVENT)
+            CHECK(WaitForSingleObject(p->event, INFINITE) == WAIT_OBJECT_0);
+        else if (p->kind == BY_EPOLL) {
+            struct epoll_event e;
+            CHECK(epoll_wait(p->port, &e, 1, -1) == 1);
+        }
+        if (p->kind != BY_EVENT)
+            CHECK(recv(p->reader, &byte, 1, 0) == 1);
+        p->woke = ticks();
+        CHECK(SetEvent(p->done));
+    }
+    return 0;
+}
+
+static void pair(struct probe *p)
+{
+    struct sockaddr_in addr = {0};
+    int len = sizeof(addr);
+    BOOL on = TRUE;
+    SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    p->writer = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(listener != INVALID_SOCKET && p->writer != INVALID_SOCKET);
+    CHECK(!bind(listener, (struct sockaddr *)&addr, len) && !listen(listener, 1));
+    CHECK(!getsockname(listener, (struct sockaddr *)&addr, &len));
+    CHECK(!connect(p->writer, (struct sockaddr *)&addr, len));
+    p->reader = accept(listener, NULL, NULL);
+    CHECK(p->reader != INVALID_SOCKET && !closesocket(listener));
+    CHECK(!setsockopt(p->writer, IPPROTO_TCP, TCP_NODELAY, (char *)&on, sizeof(on)));
+}
+
+static void probe(int kind, const char *name)
+{
+    struct probe p = {kind};
+    double us[samples], call = 0;
+    HANDLE thread;
+    p.event = CreateEvent(NULL, FALSE, FALSE, NULL);
+    p.done = CreateEvent(NULL, FALSE, FALSE, NULL);
+    CHECK(p.event && p.done);
+    if (kind != BY_EVENT)
+        pair(&p);
+    if (kind == BY_EPOLL) {
+        struct epoll_event e = {EPOLLIN};
+        p.port = epoll_create1(0);
+        CHECK(p.port && !epoll_ctl(p.port, EPOLL_CTL_ADD, p.reader, &e));
+    }
+    thread = CreateThread(NULL, 0, probe_thread, &p, 0, NULL);
+    CHECK(thread != NULL);
+    for (int i = 0; i < samples; ++i) {
+        Sleep(2); /* let the receiver block and its core go idle */
+        LONGLONG start = ticks();
+        if (kind == BY_EVENT)
+            CHECK(SetEvent(p.event));
+        else
+            CHECK(send(p.writer, "!", 1, 0) == 1);
+        call += seconds(start) * 1e6;
+        CHECK(WaitForSingleObject(p.done, 5000) == WAIT_OBJECT_0);
+        us[i] = (p.woke - start) * 1e6 / freq.QuadPart;
+    }
+    CHECK(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0);
+    printf("%s_call_us mean=%.1f\n", name, call / samples);
+    percentiles(name, us);
+    if (kind == BY_EPOLL)
+        epoll_close(p.port);
+    if (kind != BY_EVENT) {
+        closesocket(p.reader);
+        closesocket(p.writer);
+    }
+    CloseHandle(thread);
+    CloseHandle(p.event);
+    CloseHandle(p.done);
+}
+
+/* A directed wakeup: the remote thread is parked on a mutex we release. */
+static void *handoff(void *arg)
+{
+    CHECK(pth_mutex_acquire(&mutex, FALSE, NULL));
+    *(LONGLONG *)arg = ticks();
+    CHECK(pth_mutex_release(&mutex));
+    return NULL;
+}
+
+static void wake(int n)
+{
+    double us[samples];
+    for (int i = 0; i < samples; ++i) {
+        LONGLONG woke;
+        CHECK(pth_mutex_acquire(&mutex, FALSE, NULL));
+        pth_t t = pth_spawn_on(n - 1, NULL, handoff, &woke);
+        CHECK(t && pth_nap(pth_time(0, 2000)));
+        LONGLONG start = ticks();
+        CHECK(pth_mutex_release(&mutex));
+        CHECK(pth_join(t, NULL));
+        us[i] = (woke - start) * 1e6 / freq.QuadPart;
+    }
+    percentiles("mutex_handoff_us", us);
+}
+
 static void latency(int n)
 {
     double us[samples];
@@ -124,14 +276,16 @@ static void latency(int n)
         us[i] = (received - start) * 1e6 / freq.QuadPart;
     }
     pth_msgport_destroy(port);
-    qsort(us, samples, sizeof(double), compare);
-    printf("message_us p50=%.1f p95=%.1f p99=%.1f\n", us[samples/2-1],
-           us[samples*95/100-1], us[samples*99/100-1]);
+    percentiles("message_us", us);
 }
 
 int main(void)
 {
-    CHECK(QueryPerformanceFrequency(&freq));
+    WSADATA data;
+    CHECK(QueryPerformanceFrequency(&freq) && !WSAStartup(MAKEWORD(2, 2), &data));
+    probe(BY_EVENT, "os_event_us");
+    probe(BY_RECV, "tcp_recv_us");
+    probe(BY_EPOLL, "tcp_wepoll_us");
     CHECK(pth_init());
 #ifdef PTH_MP
     CHECK(pth_mp_init(4));
@@ -151,7 +305,9 @@ int main(void)
     double wall = seconds(start);
     cpu = cpu_seconds() - cpu;
     printf("idle_cpu_sec=%.6f wall_sec=%.3f one_core_pct=%.3f\n", cpu, wall, 100 * cpu / wall);
+    timers();
     memory();
+    wake(n);
     latency(n);
     locks(1);
     if (n > 1)

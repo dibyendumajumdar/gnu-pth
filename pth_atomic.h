@@ -52,25 +52,36 @@ static inline void *pth_atomic_ptr_load(void *volatile *p)
     return InterlockedCompareExchangePointer(p, NULL, NULL);
 }
 
+/* The lock word is 0 when free, 1 when held and 2 when held with a waiter
+   possibly parked on it. After a short spin a waiter parks in the kernel
+   until the holder releases. A timed sleep is no substitute: Sleep(1)
+   lasts until the next timer tick, up to 15.6 ms, and a preempted holder
+   is common once schedulers outnumber processors. Parking is an OS wait
+   and never enters the Pth scheduler. */
 #define PTH_SPIN_INIT 0
+#define PTH_SPIN_SPINS 256
 static inline void pth_spin_init(volatile int *lock) { *lock = 0; }
 static inline int pth_spin_trylock(volatile int *lock) { return pth_atomic_cas(lock, 0, 1); }
-static inline void pth_spin_unlock(volatile int *lock) { pth_atomic_store(lock, 0); }
+static inline void pth_spin_unlock(volatile int *lock)
+{
+    if (pth_atomic_xchg(lock, 0) == 2)
+        WakeByAddressSingle((void *)lock);
+}
 static inline void pth_spin_lock(volatile int *lock)
 {
-    unsigned int n = 0;
-    while (!pth_spin_trylock(lock)) {
+    int parked = 2;
+    unsigned int n;
+    if (pth_spin_trylock(lock))
+        return;
+    for (n = 0; n < PTH_SPIN_SPINS; ++n) {
         /* The volatile read is only a hint. The CAS acquires the lock. */
-        while (*lock) {
-            if (n < 256)
-                YieldProcessor();
-            else if (n < 272)
-                thrd_yield();
-            else
-                Sleep(1);
-            ++n;
-        }
+        if (!*lock && pth_spin_trylock(lock))
+            return;
+        YieldProcessor();
     }
+    /* Taking the lock as 2 makes our own release wake the next waiter. */
+    while (pth_atomic_xchg(lock, 2) != 0)
+        WaitOnAddress((void *)lock, &parked, sizeof(parked), INFINITE);
 }
 
 #elif defined(PTH_MP)

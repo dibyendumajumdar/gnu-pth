@@ -99,6 +99,46 @@ static void test_backpressure(void)
     CloseHandle(release);
 }
 
+/* A scheduler is only sent a wakeup byte once it has declared that it is
+   about to block. Hand a token between two schedulers with the delay before
+   each notification swept across the idle spin, so that notifications land
+   before, during and after the declaration. A missed one is only recovered
+   by the one-second watchdog, which counts it. */
+static pth_mutex_t turn_mutex = PTH_MUTEX_INIT;
+static pth_cond_t turn_cond[2] = {PTH_COND_INIT, PTH_COND_INIT};
+static int turn;
+
+static void *take_turns(void *arg)
+{
+    int id = (int)(intptr_t)arg, i;
+    unsigned long before = pth_test_wait_gate(NULL, NULL);
+    LARGE_INTEGER freq, from, now;
+    CHECK(QueryPerformanceFrequency(&freq));
+    for (i = 0; i < 4000; ++i) {
+        CHECK(pth_mutex_acquire(&turn_mutex, FALSE, NULL));
+        while (turn != id)
+            CHECK(pth_cond_await(&turn_cond[id], &turn_mutex, NULL));
+        CHECK(pth_mutex_release(&turn_mutex));
+        CHECK(QueryPerformanceCounter(&from));
+        do
+            CHECK(QueryPerformanceCounter(&now));
+        while ((now.QuadPart - from.QuadPart) * 1000000 / freq.QuadPart < (i * 7 + id * 3) % 120);
+        CHECK(pth_mutex_acquire(&turn_mutex, FALSE, NULL));
+        turn = 1 - id;
+        CHECK(pth_cond_notify(&turn_cond[1 - id], FALSE));
+        CHECK(pth_mutex_release(&turn_mutex));
+    }
+    CHECK(pth_test_wait_gate(NULL, NULL) == before);
+    return arg;
+}
+
+static void test_coalesced_wakes(void)
+{
+    pth_t a = pth_spawn_on(1, NULL, take_turns, (void *)(intptr_t)0);
+    pth_t b = pth_spawn_on(2, NULL, take_turns, (void *)(intptr_t)1);
+    CHECK(a && b && pth_join(a, NULL) && pth_join(b, NULL));
+}
+
 static void *remote_read(void *arg)
 {
     SOCKET s = *(SOCKET *)arg;
@@ -461,6 +501,7 @@ int main(void)
     CHECK(pth_mp_init(3));
     test_backpressure();
     test_remote_read();
+    test_coalesced_wakes();
 #endif
     CHECK(!pth_socket_event(INVALID_SOCKET, PTH_UNTIL_FD_READABLE));
     test_waiters();

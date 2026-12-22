@@ -81,6 +81,8 @@ protected increments each, including spawn and join in elapsed time.
 On one scheduler tasks can run serially without contention. MP results
 with all tasks on scheduler 0 ranged from 4.3 to 13.7 million increments/s.
 These samples are local baselines, unsuitable as CI thresholds.
+They predate Phase 10, which changed the contended figures. See
+"Phase 10" in section 7 for current measurements.
 
 ### Current Windows behavior
 
@@ -272,6 +274,9 @@ Parking requires an unlock notification protocol and a retry loop; it is
 not a drop-in replacement for sleep. Compare throughput, CPU and tail
 latency under oversubscription with test_mutexcontend.
 
+Phase 10 made these measurements and replaced the timed backoff with
+parking. See section 7.
+
 ## 3. Networking and wakeups
 
 ### Why wepoll
@@ -337,6 +342,9 @@ endpoint before publishing the scheduler as ready.
 Start without explicit wake coalescing. Stress the race between draining,
 publishing and entering the wait before optimising it. A Win32 event
 alone cannot interrupt a blocked wepoll wait.
+
+Phase 10 added coalescing: a byte is sent only to a scheduler that has
+declared it is about to block. See section 7.
 
 ## 4. Implementation plan
 
@@ -485,7 +493,7 @@ the first release.
 | 7 | Correct disabled cancellation and registration error handling, with regression tests | Done |
 | 8 | Audit cross-scheduler wakeup lifetimes and cancellation races | Done |
 | 9 | Test socket scaling, resource exhaustion and endurance | Done |
-| 10 | Measure contention, timer granularity and wake latency | Medium |
+| 10 | Measure contention, timer granularity and wake latency | Done |
 | 11 | Verify compatibility, hosted CI and release documentation | Medium |
 
 ## 7. Follow-up status
@@ -629,6 +637,157 @@ synchronization tests three times each under ThreadSanitizer.
 
 Not covered: real memory exhaustion inside wepoll or Winsock, as
 opposed to injected failures, and sockets beyond a few thousand.
+
+### Phase 10: contention, timer granularity and wake latency
+
+All figures are from the machine described under "Windows performance
+sample": 16 logical processors, Windows 10 build 19045, MSVC Release.
+`bench_windows` gained the timer and wake measurements.
+`test_mutexcontend` and `test_syncbench` now build on Windows (with
+`-DPTH_BUILD_BENCHMARKS=ON` and `PTH_MP`) and report CPU time and the
+distribution of time spent in `pth_mutex_acquire`.
+
+```powershell
+build-win/Release/test_mutexcontend.exe 32 64 20000
+```
+
+The arguments are schedulers, workers and iterations per worker. Ask
+for more schedulers than processors to oversubscribe.
+
+#### Timer granularity
+
+The system timer interval is 15.625 ms by default and 0.5 ms at best.
+A process gets a finer interval only if it asks for one.
+
+| Request | Actual mean (ms) | Min | Max |
+|---|---:|---:|---:|
+| `Sleep(1)` | 15.9 | 15.5 | 24.7 |
+| `pth_nap` 0.1 ms | 16.1 | 15.5 | 25.7 |
+| `pth_nap` 1 ms | 16.1 | 15.6 | 28.2 |
+| `pth_nap` 5 ms | 16.0 | 15.6 | 26.7 |
+| `pth_nap` 20 ms | 31.1 | 20.1 | 42.9 |
+
+Every timed wait ends on a timer tick, so short timeouts last up to
+15.6 ms. A run made while another program held the system interval at
+1 ms measured a mean of 10 to 16 ms with minimums near the request.
+Pth does not call `timeBeginPeriod`. It is a process-wide setting with
+a power cost and belongs to the application. An application that needs
+millisecond timers calls `timeBeginPeriod(1)` itself.
+
+This made `Sleep(1)` unusable as lock backoff: a waiter that reached it
+stopped for a whole tick while the lock was held for nanoseconds.
+
+#### Lock contention
+
+Two workers per scheduler take one shared mutex 20,000 times each.
+Medians of five runs. Times are microseconds spent in one acquire.
+
+| Schedulers | Build | Acquires/s | Cores used | p50 | p99 | p99.9 | p99.99 | Max |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 4 | Phase 9 | 4,849,411 | 3.2 | 0.1 | 23 | 63 | 226 | 624 |
+| 4 | Parking, no idle spin | 2,641,812 | 3.4 | 0.1 | 48 | 129 | 203 | 357 |
+| 4 | Phase 10 | 1,884,299 | 3.9 | 0.4 | 28 | 44 | 70 | 159 |
+| 16 | Phase 9 | 842,773 | 7.9 | 0.3 | 267 | 530 | 24,397 | 83,615 |
+| 16 | Parking, no idle spin | 1,165,693 | 9.5 | 0.1 | 252 | 429 | 609 | 1,131 |
+| 16 | Phase 10 | 972,198 | 15.8 | 0.2 | 290 | 470 | 646 | 1,099 |
+| 32 | Phase 9 | 521,558 | 7.3 | 1.1 | 725 | 14,922 | 46,678 | 140,694 |
+| 32 | Parking, no idle spin | 704,622 | 9.7 | 0.5 | 684 | 1,109 | 1,556 | 2,639 |
+| 32 | Phase 10 | 637,569 | 13.8 | 0.2 | 860 | 1,449 | 2,036 | 4,013 |
+
+The worst single acquire over the five runs fell from 34 ms, 133 ms and
+165 ms to 0.2 ms, 4 ms and 11 ms.
+
+`pth_spin_lock` on Windows is now a three-state lock (free, held, held
+with waiters). A waiter spins 256 times, then parks with
+`WaitOnAddress`. Release wakes one waiter with `WakeByAddressSingle`
+only when the waiters state was set. The uncontended path is still one
+interlocked operation each way. The library now links
+`synchronization.lib`, which the exported CMake target carries.
+
+Throughput at four schedulers fell, and fell further with the idle spin
+described below. The likely cause is that waiters now wake sooner, so
+more acquires find the mutex held and wait for a handoff: the median
+acquire rose from 0.1 to 0.4 µs while every tail percentile improved.
+The Phase 9 figure was high because the other schedulers were asleep.
+This explanation fits the numbers but was not isolated further.
+
+#### Remote wake latency
+
+`bench_windows` wakes an idle OS thread 500 times by three mechanisms
+outside Pth, then measures two Pth wakeups of an idle scheduler.
+
+| Wake of an idle thread (µs) | p50 | p95 | p99 | Sender's call |
+|---|---:|---:|---:|---:|
+| Win32 event | 26.7 | 35.8 | 72.7 | 11.9 |
+| Loopback TCP byte, blocking `recv` | 82.5 | 97.4 | 134.9 | 104.1 |
+| Loopback TCP byte, wepoll then `recv` | 86.7 | 141.3 | 160.0 | 99.6 |
+| Pth mutex release to a remote waiter | 151.0 | 166.8 | 201.9 | |
+| Pth message to a remote receiver | 208.9 | 269.8 | 304.6 | |
+
+Of the 151 µs for a directed Pth wakeup, about 27 µs is the cost of
+waking any idle thread, about 55 µs is loopback TCP, about 5 µs is
+wepoll and the remaining 65 µs is Pth: draining, rescanning the wait
+queue and switching fibers on both sides. wepoll is not the problem.
+Loopback TCP is, and it also charges the sender: `send` to a blocked
+reader takes about 100 µs to return, against 12 µs for `SetEvent`.
+
+The message figure is higher because `pth_msgport_put` notifies every
+other scheduler in turn and the benchmark's receiver is on the last
+one. Two sends to idle schedulers come first.
+
+#### Changes to the wakeup path
+
+Two changes followed from the measurements. Neither replaces the
+loopback pair.
+
+1. **Coalescing.** A scheduler sets `g->sleeping` before it blocks,
+   then rechecks its wake stack, inbox, stop flag and wait queue once
+   more. `pth_wepoll_notify` sends a byte only if it can clear that
+   flag. A scheduler that is running is never sent one, and a sleeping
+   scheduler is sent one per sleep.
+2. **Idle spin.** Before setting the flag a scheduler watches its wake
+   stack and inbox for up to 50 µs (`PTH_IDLE_SPIN_US`, never longer
+   than its next timer), calling `SwitchToThread` each time round so a
+   ready thread on the same processor runs instead.
+
+| Condition-variable handoffs/s (`test_syncbench`) | Same scheduler | Across schedulers |
+|---|---:|---:|
+| Phase 9 | 1,464,221 | 71,564 |
+| Coalescing only | | 71,887 |
+| Phase 10 | 1,556,107 | 1,412,444 |
+
+A wake that arrives while the target is still spinning costs no system
+call on either side. A wake of a scheduler that is really asleep costs
+what it did before, so the latency table above did not move.
+
+The idle spin has a price. An idle scheduler spends up to 50 µs on a
+processor each time it runs out of work, which shows as the higher
+"cores used" and lower throughput in the contention table. Idle CPU
+over three seconds is still 0. Compile with `PTH_IDLE_SPIN_US=0` to
+turn it off and keep coalescing.
+
+`test_windows_wepoll` gained a case that hands a token between two
+schedulers 8,000 times with the delay before each notification swept
+from 0 to 120 µs, and fails if the one-second watchdog had to recover
+any wakeup. With the recheck after setting the flag removed, it failed
+in both of two runs.
+
+#### Not done
+
+- The cold wake still costs 150 µs. Posting a completion packet to the
+  wepoll port in place of the TCP byte should save about 55 µs for the
+  receiver and 90 µs for the sender. wepoll treats every packet as a
+  socket result, so this needs a change to the vendored source.
+- `pth_msgport_put` still notifies every scheduler. Waking only the
+  scheduler of a thread waiting on the port would remove the extra
+  sends. That code is shared with Unix.
+- Timer granularity is unchanged, as explained above.
+
+Verified after the change: Windows 20/20 M:N and 8/8 single-scheduler
+tests in Debug and Release. Ten wakeup and
+synchronization tests five times each in Release. WSL 20/20 epoll
+tests; only the two benchmarks changed there, so the sanitizers were
+not rerun.
 
 ## References
 

@@ -201,9 +201,34 @@ static int event_ready(pth_event_t ev, int64_t wall, int64_t now, int64_t *delay
     return FALSE;
 }
 
+#ifdef PTH_MP
+/* Blocking and being woken through the loopback pair costs both sides
+   about 100 microseconds. Work often arrives sooner than that, so watch
+   the inboxes briefly first. Producers send nothing meanwhile. */
+#ifndef PTH_IDLE_SPIN_US
+#define PTH_IDLE_SPIN_US 50
+#endif
+static int idle_spin(pth_gsched_t *g, int64_t limit)
+{
+    int64_t until = monotonic_us() + pth_util_min(limit, PTH_IDLE_SPIN_US);
+    do {
+        if (pth_atomic_ptr_load(&g->wakebox) || pth_atomic_ptr_load(&g->inbox) ||
+            (!g->stop && pth_atomic_load(&g->stop_requested)))
+            return TRUE;
+        /* Give way to any thread that is ready to run on this processor,
+           such as a preempted lock holder. Returns at once otherwise. */
+        SwitchToThread();
+    } while (monotonic_us() < until);
+    return FALSE;
+}
+#endif
+
 void pth_sched_eventmanager(pth_time_t *snapshot, int poll)
 {
     pth_t t, next;
+#ifdef PTH_MP
+    int armed = FALSE, spun = FALSE;
+#endif
     for (;;) {
         int timeout = -1;
         int64_t delay = INT64_MAX;
@@ -237,6 +262,9 @@ void pth_sched_eventmanager(pth_time_t *snapshot, int poll)
             }
         }
         if (poll) {
+#ifdef PTH_MP
+            pth_atomic_store(&pth_gsched_active->sleeping, 0);
+#endif
             pth_win_monotonic(snapshot);
             return;
         }
@@ -246,6 +274,25 @@ void pth_sched_eventmanager(pth_time_t *snapshot, int poll)
                 continue;
             timeout = (int)pth_util_min((delay + 999) / 1000, INT_MAX);
         }
+#ifdef PTH_MP
+        /* Producers skip the notification unless this flag is set. Anything
+           published before it was set may have gone unannounced, so look
+           at everything once more before blocking. */
+        if (!armed) {
+            if (!spun) {
+                spun = TRUE;
+                if (idle_spin(pth_gsched_active, delay))
+                    continue;
+            }
+            pth_atomic_store(&pth_gsched_active->sleeping, 1);
+            armed = TRUE;
+            continue;
+        }
         pth_wepoll_wait(pth_gsched_active, timeout);
+        pth_atomic_store(&pth_gsched_active->sleeping, 0);
+        armed = spun = FALSE;
+#else
+        pth_wepoll_wait(pth_gsched_active, timeout);
+#endif
     }
 }

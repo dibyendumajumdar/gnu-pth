@@ -417,8 +417,19 @@ intern void pth_wepoll_kill(pth_gsched_t *g)
 
 intern void pth_wepoll_notify(pth_gsched_t *g)
 {
-    DWORD saved = GetLastError();
+    DWORD saved;
     int error = 0;
+    /* A loopback send costs far more than the work it announces. Only a
+       scheduler that has declared it is about to block needs one, and one
+       byte per sleep is enough: whoever clears the flag sends it. The
+       scheduler rechecks all its inputs after setting the flag (see
+       pth_sched_eventmanager), so a producer that finds it clear has
+       published in time to be seen. */
+#ifdef PTH_MP
+    if (!pth_atomic_cas(&g->sleeping, 1, 0))
+        return;
+#endif
+    saved = GetLastError();
 #ifdef PTH_WIN_TEST
     if (pth_test_fail(FAIL_NOTIFY, g->id))
         error = WSAENOBUFS;
